@@ -4,10 +4,10 @@ Phase numbers indicate planned delivery. See [milestones](../development/milesto
 
 | ID | Phase | Requirement | Acceptance |
 | --- | --- | --- | --- |
-| PRJ-01 | 1 | Separate operator preview and projector output. Detect displays, choose a target, and go fullscreen on validated extended configurations. | Preview changes stay private until Take. Audience output shows content without controls. |
+| PRJ-01 | 1 | Separate operator preview and projector output. Detect displays, let the operator choose one or more extended targets, and open each fullscreen in black. | The operator display is excluded. After every selected display is ready, one Take, slide navigation, Black, Restore and Clear apply to them all. Preview stays private and video sound plays once. |
 | PRJ-02 | 1 | Support mirrored and single-display operation with an explicit presentation mode. | Operator sees a mirror warning before launch, presents content-only, and exits by keyboard. |
 | PRJ-03 | 1 | Provide next, previous, Black, Clear, and Restore. | Navigation clamps at endpoints. Black masks the frame, Clear discards it, and Restore reveals only an existing frame. |
-| PRJ-04 | 1 | Recover from display loss and remember a preferred target when safely identifiable. | Unplug suspends projection. Reconnection requires confirmation and a fresh Take. Ambiguous matches require selection. |
+| PRJ-04 | 1 | Recover from display loss and remember preferred targets when safely identifiable. | Losing a selected display suspends the extended output together. Reconnection requires confirmation and a fresh Take. Ambiguous matches require selection. |
 | MED-01 | 1 | Play validated local MP3 files with pause, resume, restart and volume. | Each transport action works offline and failures are shown to the operator. |
 | MED-02 | 1 | Run local audio independently of manual lyric or slide navigation. | Next, previous, Black and Restore leave accompaniment running at its current position and volume. |
 | MED-03 | 1 | Play validated local MP4 videos and switch among content types. | A Take to video stops previous audio. An unsupported video leaves the existing live item intact when detected during preparation. |

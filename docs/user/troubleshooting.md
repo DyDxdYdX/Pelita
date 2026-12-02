@@ -2,11 +2,11 @@
 
 ## The projector is not listed
 
-Check the cable, power, and your computer's display settings. In Pelita, press **Refresh displays**. If using an extended desktop, choose the audience display and press **Confirm display**. If both screens show the same desktop, read [Single or mirrored presentation](presenting.md#single-or-mirrored-presentation). Always check the physical projector before **Take**.
+Check the cable, power, and your computer's display settings. In Pelita, press **Refresh displays**. If using an extended desktop, choose the audience displays and press **Confirm output**. If the operator and audience share a desktop, read [Single or mirrored presentation](presenting.md#single-or-mirrored-presentation). Check each projector before **Take**.
 
 ## The projector disconnected during worship
 
-Reconnect it, press **Refresh displays**, select the correct display, and press **Confirm display** again. The output should open black. Select the intended item and press **Take**. If the projector remains unavailable, use a prepared spoken or printed fallback while checking the cable and computer display settings.
+Reconnect it, press **Refresh displays**, choose the available audience displays, and press **Confirm output** again. The selected displays should open black. Select the intended item and press **Take**. If no projector is available, use a prepared spoken or printed fallback while checking the cable and computer display settings.
 
 ## A slide, PDF, or video will not open
 

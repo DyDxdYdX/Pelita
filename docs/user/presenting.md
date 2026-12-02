@@ -2,17 +2,19 @@
 
 The **Preview** shows the selected playlist item privately. **Live output** shows what Pelita has sent to the audience. Selecting an item does not display it; **Take** does.
 
-## Use an extended projector display
+## Use extended projector displays
 
-1. Connect the projector and set your computer to use an extended desktop.
-2. Open **Projector** in the top bar, choose the audience display, then press **Confirm display**. The output opens in black. Check the physical screen before continuing.
+1. Connect the projectors and set your computer to use an extended desktop.
+2. Open **Projector** in the top bar, select each audience display, then press **Confirm output**. Every selected display opens in black. Check each physical screen before continuing.
 3. Select the opening item in **Playlist**, review **Preview**, and press **Take**.
 4. Use the **Slides** strip to jump within the selected live item. The gold **Live** label follows the slide as you use the strip, the **Live output** arrows, or the keyboard. Scroll the strip sideways to see more slides.
 5. Press **Take** when it is time to switch from Scripture slides to the sermon presentation or another item.
 
 To start a different item at a specific slide, select that item, choose its thumbnail in **Slides**, and then press **Take**. Preview remains private until Take. If you edit or regenerate a live deck, its updated thumbnails stay private until you take that version.
 
-**Black** hides the current image temporarily. **Restore** reveals the current live slide. **Clear** removes the live item and stops its accompaniment. **Close output** in the **Projector** dialog closes the presentation window.
+All selected projectors show the same live item. Video sound plays once. **Black** hides the current image on all selected displays. **Restore** reveals the current live slide. **Clear** removes the live item and stops its accompaniment. **Close output** in the **Projector** dialog closes all presentation windows.
+
+On macOS, turn on **Displays have separate Spaces** under **System Settings → Desktop & Dock → Mission Control** for fullscreen on multiple displays. [Apple’s Desktop & Dock settings guide](https://support.apple.com/en-gb/guide/mac-help/mchlp1119/mac)
 
 ## Play the audio playlist
 
@@ -32,4 +34,4 @@ With focus on the workspace, **Enter** Takes the selected item, **Left** and **R
 
 ## If the projector disconnects
 
-Pelita suspends output when it loses the display. Reconnect the projector, open **Projector**, press **Refresh displays**, choose the intended display, and press **Confirm display** again. Verify the output is black, select the item you want, and press **Take**. Check the physical screen before resuming the service. See [Troubleshooting](troubleshooting.md) if the display does not reappear.
+Pelita closes all extended projector windows if a selected display disconnects. Open **Projector**, press **Refresh displays**, choose the available audience displays, and press **Confirm output** again. Verify each screen is black, select the item you want, and press **Take**. See [Troubleshooting](troubleshooting.md) if a display does not reappear.

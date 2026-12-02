@@ -17,7 +17,7 @@ Church volunteers often juggle slides, music, videos, and a projector during one
 - Import PowerPoint presentations as navigable slides with PowerPoint on Windows or LibreOffice. Prepared presentations work offline without the converter installed.
 - Import PNG or JPEG images and static PDF pages as slides. Play local MP4 videos or MP3 audio.
 - Select an item in a private **Preview**, then press **Take** to put it on the projector. Move through live slides with buttons or keyboard shortcuts.
-- Use **Black**, **Restore**, and **Clear** to manage the audience display. Choose an extended projector display, or use the **Single / mirrored** presentation mode.
+- Use **Black**, **Restore**, and **Clear** across one or more extended audience displays, or present in **Single / mirrored** mode.
 - Run **preflight** to find unavailable media and relink a file or skip an affected item.
 
 Supported playback can vary with the computer's media decoder and display setup. See [media support](docs/user/media-support.md) and [presenting](docs/user/presenting.md) before a service.
@@ -35,7 +35,7 @@ For installation, first-use steps, and how to update Pelita, see the [Getting St
 1. Install and open Pelita.
 2. Select **New service** and name your worship service, or use the existing service.
 3. Add **Text slides**, **Import PowerPoint**, and **Import files**, then put the playlist in service order.
-4. Connect your projector, choose it under **Projector**, and select **Confirm display**. For a shared screen, use **Single / mirrored**.
+4. Connect your projectors, select the audience displays under **Projector**, and choose **Confirm output**. For a shared screen, use **Single / mirrored**.
 5. Select an item, check the private **Preview**, then press **Take** when you are ready to show it.
 
 Before Sabbath worship, run **Run preflight** and rehearse the service. The [user guide](docs/user/README.md) walks through preparation, presenting, and recovery.

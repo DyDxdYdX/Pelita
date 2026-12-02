@@ -276,6 +276,10 @@ dialog::backdrop { background: #0d0b11b0; }
 .dialog-body label { display: grid; gap: 5px; }
 .dialog-body input, .dialog-body select, .dialog-body textarea { min-width: 0; max-width: 100%; }
 .dialog-body p { overflow-wrap: anywhere; }
+.projector-displays { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.projector-displays label { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.projector-displays input { flex: none; margin: 0; accent-color: var(--accent); }
+.projector-displays input:disabled + span { color: var(--muted); }
 .update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .update-notes p { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
 .update-progress { display: grid; gap: 4px; }

@@ -24,7 +24,7 @@ export interface Library { schema: number; revision: number; playlists: Playlist
 export interface Missing { item: string; asset: Asset }
 
 export interface Display { name: string; x: number; y: number; width: number; height: number; scale: number }
-export interface DisplayList { displays: Display[]; operator: Display | null; preferred: number | null }
+export interface DisplayList { displays: Display[]; operator: Display | null; extended: number[]; preferred: number[] }
 
 export interface Video { asset: Asset; token: string }
 export interface Frame {
@@ -34,6 +34,7 @@ export interface Frame {
   video: Video | null;
   candidate: Video | null;
   shared: boolean;
+  muted: boolean;
 }
 export interface Live {
   id: string;

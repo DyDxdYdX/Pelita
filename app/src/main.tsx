@@ -21,7 +21,7 @@ const emptyStatus: Status = {
   revision: 0, message: '', ready: false, opening: false, active: false, shared: false, shared_intent: null,
   black: true, live: null, audio: null, audio_allowed: true, candidate: null,
 };
-const noDisplays: DisplayList = { displays: [], operator: null, preferred: null };
+const noDisplays: DisplayList = { displays: [], operator: null, extended: [], preferred: [] };
 const noSlides: Slide[] = [];
 const sameDisplay = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -49,8 +49,7 @@ function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [status, setStatus] = useState(emptyStatus);
-  const [screens, setScreens] = useState(noDisplays);
-  const [displayIndex, setDisplayIndex] = useState<number | null>(null);
+  const [{ screens, indices: displayIndices }, setDisplaySetup] = useState({ screens: noDisplays, indices: [] as number[] });
   const [normalBusy, setBusy] = useState('');
   const [presentationProgress, setPresentationProgress] = useState<Progress | null>(null);
   const [failedPresentations, setFailedPresentations] = useState<{ source: Selection; message: string }[]>([]);
@@ -122,13 +121,10 @@ function App() {
 
   async function refreshDisplays() {
     const next = await invoke<DisplayList>('displays');
-    setDisplayIndex(previous => {
-      const old = previous === null ? null : screens.displays[previous];
-      const index = old ? next.displays.findIndex(candidate => sameDisplay(candidate, old)) : -1;
-      if (index >= 0 && !sameDisplay(next.displays[index], next.operator)) return index;
-      return next.preferred !== null && !sameDisplay(next.displays[next.preferred], next.operator) ? next.preferred : null;
+    setDisplaySetup(previous => {
+      const kept = next.extended.filter(index => previous.indices.some(old => sameDisplay(next.displays[index], previous.screens.displays[old])));
+      return { screens: next, indices: kept.length ? kept : next.preferred };
     });
-    setScreens(next);
   }
 
   function receiveStatus(next: Status) {
@@ -403,7 +399,7 @@ function App() {
 
   function confirm(mode: 'extended' | 'shared') {
     setDialog(null);
-    void run('Opening output…', () => invoke('confirm', { topology: screens.displays, index: displayIndex, mode }));
+    void run('Opening output…', () => invoke('confirm', { topology: screens.displays, indices: displayIndices, mode }));
   }
 
   function act(intent: Intent) {
@@ -427,7 +423,7 @@ function App() {
           const deadline = performance.now() + 10000;
           for (;;) {
             const candidate = latestStatus.current.candidate;
-            if (candidate?.[0] === token && candidate[2]) throw new Error('The projector could not decode this video.');
+            if (candidate?.[0] === token && candidate[2]) throw new Error('A projector could not decode this video.');
             if (candidate?.[0] === token && candidate[1]) break;
             if (!latestStatus.current.ready || performance.now() > deadline) throw new Error('The projector could not prepare this video. Check the display and file.');
             await delay(120);
@@ -751,18 +747,23 @@ function App() {
       close={() => setRegenerateTarget(null)} regenerate={regeneratePresentation} />}
 
     {dialog === 'projector' && <Dialog title="Projector" close={() => setDialog(null)}>
-      <label className="visually-hidden" htmlFor="display">Extended display</label>
-      <select id="display" value={displayIndex ?? ''} disabled={!!busy || status.active} onChange={event => setDisplayIndex(event.target.value === '' ? null : Number(event.target.value))}>
-        <option value="">{screens.displays.some(candidate => !sameDisplay(candidate, screens.operator)) ? 'Choose a display' : 'No extended display detected'}</option>
-        {screens.displays.map((candidate, index) => <option key={index} value={index} disabled={sameDisplay(candidate, screens.operator)}>
-          {candidate.name || `Display ${index + 1}`} · {candidate.width} × {candidate.height}{sameDisplay(candidate, screens.operator) ? ' · Operator' : ''}
-        </option>)}
-      </select>
+      <fieldset className="projector-displays" disabled={!!busy || status.active}>
+        <legend>Audience displays</legend>
+        {!screens.extended.length && <p>No extended display detected</p>}
+        {screens.displays.map((display, index) => <label key={index}>
+          <input type="checkbox" checked={displayIndices.includes(index)} disabled={!screens.extended.includes(index)}
+            onChange={event => {
+              const checked = event.target.checked;
+              setDisplaySetup(current => ({ ...current, indices: checked ? [...current.indices, index] : current.indices.filter(selected => selected !== index) }));
+            }} />
+          <span>Display {index + 1}{display.name && ` · ${display.name}`} · {display.width} × {display.height}{sameDisplay(display, screens.operator) ? ' · Operator' : ''}</span>
+        </label>)}
+      </fieldset>
       <div className="utility-actions">
         <button disabled={!!busy} onClick={() => void run('Refreshing displays…', refreshDisplays)}><Icon name="repeat" />Refresh displays</button>
         {status.active
           ? <button onClick={() => { act('close'); setDialog(null); }}><Icon name="x" />Close output</button>
-          : <><button disabled={displayIndex === null || !!busy} onClick={() => confirm('extended')}>Confirm display</button>
+          : <><button disabled={!displayIndices.length || !!busy} onClick={() => confirm('extended')}>Confirm output</button>
             <button disabled={!screens.operator || !!busy} onClick={() => setDialog('shared')}>Single / mirrored</button></>}
       </div>
       {problem && <p className="problem" role="alert">{problem}</p>}
