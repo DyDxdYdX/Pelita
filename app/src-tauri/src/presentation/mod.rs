@@ -464,6 +464,7 @@ pub async fn save_presentation_provider(
     provider: Option<ProviderId>,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     if provider.is_some_and(|id| !providers().iter().any(|candidate| candidate.id() == id)) {
         return Err("That conversion provider is unavailable on this platform.".into());
     }
@@ -477,6 +478,7 @@ pub async fn choose_libreoffice(
     reset: bool,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let path = if reset {
         None
     } else {
@@ -529,6 +531,7 @@ pub async fn import_presentation(
     progress: Channel<Progress>,
 ) -> Result<storage::Prepared> {
     operator(&window).map_err(Error::access)?;
+    let _write = store.allow_write().map_err(Error::storage)?;
     let (_job, cancelled) = jobs.start(job)?;
     let (path, name, expected_hash, provider) = match request {
         PresentationRequest::Source { id } => {

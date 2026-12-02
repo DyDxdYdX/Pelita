@@ -263,6 +263,10 @@ dialog::backdrop { background: #0d0b11b0; }
 .dialog-body label { display: grid; gap: 5px; }
 .dialog-body input, .dialog-body select, .dialog-body textarea { min-width: 0; max-width: 100%; }
 .dialog-body p { overflow-wrap: anywhere; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.update-notes p { white-space: pre-wrap; max-height: 12rem; overflow: auto; }
+.update-progress { display: grid; gap: 4px; }
+.update-progress progress { width: 100%; accent-color: var(--accent); }
 .dialog-foot { bottom: 0; border-top: 1px solid var(--border); justify-content: flex-end; }
 .shortcuts { display: grid; gap: 10px; margin: 0; }
 .shortcuts div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

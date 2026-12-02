@@ -245,7 +245,8 @@ pub struct Store {
     pub root: PathBuf,
     pub library: Mutex<Library>,
     upload: Mutex<Option<Upload>>,
-    _lock: File,
+    profile_lock: File,
+    writes: tokio::sync::RwLock<()>,
 }
 
 impl Store {
@@ -278,8 +279,34 @@ impl Store {
             root,
             library: Mutex::new(library),
             upload: Mutex::new(None),
-            _lock: lock,
+            profile_lock: lock,
+            writes: Default::default(),
         })
+    }
+
+    pub fn allow_write(&self) -> Outcome<tokio::sync::RwLockReadGuard<'_, ()>> {
+        self.writes
+            .try_read()
+            .map_err(|_| "Pelita is installing an update.".into())
+    }
+
+    pub fn lock_for_update(&self) -> Outcome<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let guard = self
+            .writes
+            .try_write()
+            .map_err(|_| "Finish saving or importing your work before installing the update.")?;
+        if self.upload.lock().map_err(describe)?.is_some() {
+            return Err("Finish or cancel the media import before installing the update.".into());
+        }
+        Ok(guard)
+    }
+
+    pub fn unlock_for_restart(&self) -> Outcome<()> {
+        self.profile_lock.unlock().map_err(describe)
+    }
+
+    pub fn installing_update(&self) -> bool {
+        self.writes.try_read().is_err()
     }
 
     fn save(&self, mut next: Library) -> Outcome<Library> {
@@ -371,6 +398,7 @@ pub async fn save_library(
     next: Library,
 ) -> Outcome<Library> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     store.save(next)
 }
 
@@ -452,6 +480,7 @@ pub async fn begin_import(
     sources: Vec<Source>,
 ) -> Outcome<UploadPlan> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     if !(1..=100).contains(&sources.len())
         || sources.iter().any(|source| {
             source.kind == Kind::Webp
@@ -494,6 +523,7 @@ pub async fn write_import(
     request: Request<'_>,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let group = request
         .headers()
         .get("pelita-import")
@@ -573,6 +603,7 @@ pub async fn finish_import(
     commit: bool,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let mut pending = store.upload.lock().map_err(describe)?;
     let upload = pending
         .as_ref()
@@ -603,6 +634,30 @@ pub async fn finish_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_guard_excludes_writes_and_pending_media_imports() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path().to_path_buf()).unwrap();
+        let writing = store.allow_write().unwrap();
+        assert!(store.lock_for_update().is_err());
+        drop(writing);
+
+        *store.upload.lock().unwrap() = Some(Upload {
+            group: Uuid::new_v4(),
+            files: vec![],
+            index: 0,
+            written: 0,
+        });
+        assert!(store.lock_for_update().is_err());
+        *store.upload.lock().unwrap() = None;
+
+        let installing = store.lock_for_update().unwrap();
+        assert!(store.allow_write().is_err());
+        assert!(store.lock_for_update().is_err());
+        drop(installing);
+        assert!(store.allow_write().is_ok());
+    }
 
     #[test]
     fn saved_service_reopens_and_stale_or_invalid_writes_preserve_it() {

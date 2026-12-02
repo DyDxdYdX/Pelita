@@ -196,6 +196,13 @@ impl Live {
 }
 
 impl Session {
+    pub fn allow_update(&self) -> Outcome<()> {
+        if self.output.is_some() {
+            return Err("Close projection output before installing the update.".into());
+        }
+        Ok(())
+    }
+
     fn commit_take(&mut self, token: Uuid, index: usize) -> Outcome<()> {
         let revision = self.revision + 1;
         let output = self
@@ -397,11 +404,13 @@ pub async fn confirm(
     window: WebviewWindow,
     app: AppHandle,
     state: Shared<'_>,
+    store: State<'_, Store>,
     topology: Vec<Display>,
     index: Option<usize>,
     mode: Mode,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let mut session = state.lock().map_err(describe)?;
     let actual = monitors(&window)?;
     if actual != topology {
@@ -832,6 +841,15 @@ mod tests {
             failed: false,
         });
         token
+    }
+
+    #[test]
+    fn update_requires_closed_output_even_when_black() {
+        let mut session = session();
+        session.output.as_mut().unwrap().black = true;
+        assert!(session.allow_update().is_err());
+        session.output = None;
+        assert!(session.allow_update().is_ok());
     }
 
     #[test]

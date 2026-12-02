@@ -26,9 +26,9 @@ Supported playback can vary with the computer's media decoder and display setup.
 
 [Download Pelita from GitHub Releases](https://github.com/DyDxdYdX/Pelita/releases).
 
-The published **v0.1.0-alpha.2** release includes a Windows x64 installer (`.exe`), macOS installers for Apple Silicon and Intel (`.dmg`), and Linux x64 packages (`.AppImage` and `.deb`). Choose the file for your computer from that release's **Assets** list. These are experimental builds; platform and hardware validation is still in progress. The Windows installer is unsigned, and the macOS builds are not notarized, so your operating system may ask you to review the app before opening it. Keep normal system security protections enabled.
+Choose the Windows x64 (`.exe`), macOS Apple Silicon or Intel (`.dmg`), or Linux x64 (`.AppImage` or `.deb`) package from a release's **Assets** list. These are experimental builds. The Windows installer is unsigned, and macOS builds can prompt for approval because they are not notarized.
 
-For installation and first-use steps, see the [Getting Started guide](docs/user/getting-started.md).
+For installation, first-use steps, and how to update Pelita, see the [Getting Started guide](docs/user/getting-started.md).
 
 ## Get started
 

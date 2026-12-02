@@ -14,6 +14,7 @@ import {
 } from './model';
 import './projection.css';
 import './style.css';
+import { UpdatesDialog, useUpdates } from './updates';
 
 const emptyStatus: Status = {
   revision: 0, message: '', ready: false, opening: false, active: false, shared: false, shared_intent: null,
@@ -69,12 +70,13 @@ function App() {
   const [missing, setMissing] = useState<Missing[] | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [playlistEditor, setPlaylistEditor] = useState<PlaylistEditor | null>(null);
-  const [dialog, setDialog] = useState<'projector' | 'shared' | 'shortcuts' | 'remove' | 'settings' | null>(null);
+  const [dialog, setDialog] = useState<'projector' | 'shared' | 'shortcuts' | 'remove' | 'settings' | 'updates' | null>(null);
   const [panel, setPanel] = useState<'service' | 'audio'>('service');
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Item | null>(null);
   const [takenDeck, setTakenDeck] = useState<{ token: string; slides: Slide[] } | null>(null);
   const audio = useAudio(library, status);
+  const updates = useUpdates();
   const previewVideo = useRef<HTMLVideoElement>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const latestStatus = useRef(emptyStatus);
@@ -139,6 +141,7 @@ function App() {
 
   function receiveStatus(next: Status) {
     if (JSON.stringify(latestStatus.current) !== JSON.stringify(next)) setStatus(next);
+    if (next.active && !latestStatus.current.active) setDialog(current => current === 'updates' ? null : current);
     latestStatus.current = next;
     if (next.shared_intent) takeShortcut.current(next.shared_intent);
   }
@@ -499,6 +502,14 @@ function App() {
   const readyState = status.opening ? 'Connecting' : !status.ready ? 'Standby'
     : !status.live ? 'Ready' : status.black ? 'Black' : 'Live';
 
+  function updateBlocked() {
+    if (latestStatus.current.active) return 'Close projection output before installing the update.';
+    if (operation.current || presentationAbort.current || editor || playlistEditor || regenerateTarget) {
+      return 'Finish saving or importing your work before installing the update.';
+    }
+    return '';
+  }
+
   return <div className="workspace">
     <header className="topbar">
       <div className="brand"><span className="brand-mark"><img src="/brand/pelita-symbol.png" alt="" /></span><span>Pelita</span></div>
@@ -507,6 +518,12 @@ function App() {
         <button onClick={() => { if (!busy) clearFeedback(); setDialog('projector'); }}><Icon name="monitor" />Projector</button>
         <IconButton icon="settings" label="Presentation conversion settings" disabled={!!busy} onClick={() => setDialog('settings')} />
         <IconButton icon="keyboard" label="Keyboard shortcuts" onClick={() => setDialog('shortcuts')} />
+        <button onClick={() => {
+          if (latestStatus.current.active) {
+            clearFeedback();
+            setNotice('Close projection output to check for or install updates.');
+          } else setDialog('updates');
+        }}>{updates.notify && !status.active ? 'Update available' : 'About'}</button>
       </div>
     </header>
 
@@ -709,6 +726,7 @@ function App() {
     </footer>
 
     <input ref={fileInput} type="file" hidden onChange={filesChosen} />
+    {dialog === 'updates' && !status.active && <UpdatesDialog updates={updates} blocked={updateBlocked} close={() => setDialog(null)} />}
     {editor && <Dialog title={editor.id ? 'Edit playlist item' : 'Add text slides'} close={() => { if (!busy) { setEditor(null); clearFeedback(); } }}
       onSubmit={saveItem} submitLabel={editor.id ? 'Save item' : 'Add slides'} disabled={!!busy || !editor.title.trim()}>
       <label>Item title<input required maxLength={160} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} /></label>
