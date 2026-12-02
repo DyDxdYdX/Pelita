@@ -10,11 +10,12 @@ import {
 } from './presentations';
 import {
   acceptKind, accompaniment, assetUrl, channel, delay, describe, invoke, newId, replaceAsset, textSlides, type Asset, type Content, type DisplayList,
-  type Intent, type Item, type Library, type Missing, type Playlist, type Provider, type SharedIntent, type Slide, type Status,
+  type Intent, type Item, type Library, type Missing, type Playlist, type Preflight, type Provider, type SharedIntent, type Slide, type Status,
 } from './model';
 import './projection.css';
 import './style.css';
 import { SongLibrary, songItem } from './song-library';
+import { SongbookPacks } from './songbook-packs';
 import { UpdatesDialog, useUpdates } from './updates';
 
 const emptyStatus: Status = {
@@ -57,11 +58,12 @@ function App() {
   const busy = presentationProgress?.message || normalBusy;
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
-  const [missing, setMissing] = useState<Missing[] | null>(null);
+  const [checks, setChecks] = useState<Preflight | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [playlistEditor, setPlaylistEditor] = useState<PlaylistEditor | null>(null);
   const [dialog, setDialog] = useState<'projector' | 'shared' | 'shortcuts' | 'remove' | 'settings' | 'updates' | null>(null);
-  const [songTarget, setSongTarget] = useState<Item | 'browse' | null>(null);
+  const [songTarget, setSongTarget] = useState<{ item?: Item; replace?: boolean } | null>(null);
+  const [packTarget, setPackTarget] = useState<string | true | null>(null);
   const [panel, setPanel] = useState<'service' | 'audio'>('service');
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Item | null>(null);
@@ -92,11 +94,13 @@ function App() {
   const testing = audio.source?.kind === 'test';
   const previewAudio = accompaniment(item);
   const presentation = item?.content.kind === 'slides' ? item.content.presentation : undefined;
-  const hasModal = Boolean(editor || playlistEditor || dialog || regenerateTarget || songTarget);
+  const hasModal = Boolean(editor || playlistEditor || dialog || regenerateTarget || songTarget || packTarget);
 
+  const issueCount = (checks?.missing.length ?? 0) + (checks?.packs.length ?? 0);
+  const blockedItems = new Set(checks && [...checks.missing, ...checks.packs].map(issue => issue.item));
   useEffect(() => {
-    if (missing?.length) issuesPanel.current?.scrollIntoView({ block: 'nearest' });
-  }, [missing]);
+    if (issueCount) issuesPanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [checks, issueCount]);
 
   function clearFeedback() {
     setProblem('');
@@ -170,7 +174,7 @@ function App() {
   async function save(next: Library, nextSelection?: string | null) {
     const saved = await invoke<Library>('save_library', { next });
     setLibrary(saved);
-    setMissing(null);
+    setChecks(null);
     if (nextSelection !== undefined) choose(nextSelection);
     return saved;
   }
@@ -218,7 +222,7 @@ function App() {
           setNotice('Accompaniment attached.');
         } else if (chosenItem && intent.type === 'relink') {
           await updateItem({ ...chosenItem, content: replaceAsset(chosenItem.content, intent.target.asset.id, assets[0]) });
-          setMissing(await invoke<Missing[]>('preflight', { playlist: playlist.id }));
+          setChecks(await invoke<Preflight>('preflight', { playlist: playlist.id }));
           setNotice('Asset relinked.');
         }
       } finally {
@@ -382,17 +386,16 @@ function App() {
   function preflight() {
     if (!playlist) return;
     void run('Checking service…', async () => {
-      const issues = await invoke<Missing[]>('preflight', { playlist: playlist.id });
-      setMissing(issues);
-      if (!issues.length) setNotice('Preflight passed. All service files are available.');
+      const issues = await invoke<Preflight>('preflight', { playlist: playlist.id });
+      setChecks(issues);
+      if (!issues.missing.length && !issues.packs.length) setNotice('Preflight passed. All service items are available.');
     });
   }
 
   function skip(id: string) {
     if (!playlist) return;
     const index = playlist.items.findIndex(candidate => candidate.id === id);
-    const blocked = new Set(missing?.map(issue => issue.item) ?? []);
-    const next = playlist.items.slice(index + 1).find(candidate => !blocked.has(candidate.id));
+    const next = playlist.items.slice(index + 1).find(candidate => !blockedItems.has(candidate.id));
     choose(next?.id ?? null);
     setNotice(next ? `Selected ${next.title}.` : 'No later item is available.');
   }
@@ -487,7 +490,7 @@ function App() {
 
   function updateBlocked() {
     if (latestStatus.current.active) return 'Close projection output before installing the update.';
-    if (operation.current || presentationAbort.current || editor || playlistEditor || regenerateTarget || songTarget) {
+    if (operation.current || presentationAbort.current || editor || playlistEditor || regenerateTarget || songTarget || packTarget) {
       return 'Finish saving or importing your work before installing the update.';
     }
     return '';
@@ -514,7 +517,7 @@ function App() {
       <div className="service-header">
         <h1 title={playlist?.title}>{playlist?.title ?? 'Pelita'}</h1>
         <div className="utility-actions">
-          <button disabled={!playlist || !!busy} onClick={() => setSongTarget('browse')}><Icon name="music" />Song library</button>
+          <button disabled={!playlist || !!busy} onClick={() => setSongTarget({})}><Icon name="music" />Song library</button>
           <button disabled={!playlist || !!busy} onClick={preflight}><Icon name="check" />Run preflight</button>
         </div>
       </div>
@@ -547,7 +550,7 @@ function App() {
                   <span className="item-icon"><Icon name={contentIcon(entry.content)} /></span>
                   <span className="queue-label"><strong>{entry.title}</strong><small>{contentDetail(entry.content)}</small></span>
                   {status.live?.id === entry.id && <span className="queue-live" aria-label="On output"><Icon name="monitor" size={14} /></span>}
-                  {missing?.some(issue => issue.item === entry.id) && <span className="warning-icon" aria-label="Missing asset"><Icon name="warning" size={15} /></span>}
+                  {blockedItems.has(entry.id) && <span className="warning-icon" aria-label="Preflight issue"><Icon name="warning" size={15} /></span>}
                 </button>
               </li>)}
             </ol>
@@ -565,7 +568,7 @@ function App() {
               <IconButton icon="trash" label="Remove item" disabled={!item || !!busy} onClick={() => { if (item) askRemove(item); }} />
             </div>
             {item?.song && <div className="item-actions">
-              <button disabled={!!busy} onClick={() => setSongTarget(item)}>Song variants</button>
+              <button disabled={!!busy} onClick={() => setSongTarget({ item })}>Song variants</button>
             </div>}
             {(item?.content.kind === 'slides' || previewAudio) && <div className="item-actions accompaniment-tools">
               {item?.content.kind === 'slides' && <button disabled={!!busy} onClick={() => openFiles({ type: 'attach', item: item.id })}>{previewAudio ? 'Replace MP3' : 'Attach MP3'}</button>}
@@ -586,7 +589,7 @@ function App() {
                     aria-pressed={entry.id === track?.id} aria-current={current ? 'true' : undefined} onClick={() => setSelectedTrack(entry.id)}>
                     <span className="queue-index">{index + 1}</span>
                     <span className="queue-label"><strong title={entry.title}>{entry.title}</strong><small>{current ? audio.playing ? 'Playing' : 'Current track' : entry.content.audio.name}</small></span>
-                    {missing?.some(issue => issue.item === entry.id) && <span className="warning-icon" aria-label="Missing asset"><Icon name="warning" size={15} /></span>}
+                    {blockedItems.has(entry.id) && <span className="warning-icon" aria-label="Preflight issue"><Icon name="warning" size={15} /></span>}
                   </button>
                 </li>;
               })}
@@ -681,9 +684,17 @@ function App() {
               <button disabled={!!busy} onClick={() => importPresentations(failedPresentations.map(({ source }) => source))}>Retry failed files</button>
             </details>}
 
-            {!!missing?.length && <section ref={issuesPanel} className="panel issues" aria-label="Preflight issues">
-              <div className="panel-heading"><h2><Icon name="warning" />Missing assets</h2><span className="count">{missing.length}</span></div>
-              <ul>{missing.map(issue => <li key={`${issue.item}-${issue.asset.id}`}>
+            {!!issueCount && <section ref={issuesPanel} className="panel issues" aria-label="Preflight issues">
+              <div className="panel-heading"><h2><Icon name="warning" />Preflight issues</h2><span className="count">{issueCount}</span></div>
+              <ul>{checks?.packs.map(issue => {
+                const target = playlist?.items.find(candidate => candidate.id === issue.item);
+                return <li className="pack-issue" key={`${issue.item}-pack`}>
+                  <div><strong>{target?.title}</strong><small>{issue.reason} · {issue.pack}</small></div>
+                  <button disabled={!!busy} onClick={() => setPackTarget(issue.pack)}>Manage pack</button>
+                  <button disabled={!!busy || !target} onClick={() => setSongTarget({ item: target, replace: true })}>Choose replacement</button>
+                  <button disabled={!!busy} onClick={() => skip(issue.item)}>Skip</button>
+                </li>;
+              })}{checks?.missing.map(issue => <li key={`${issue.item}-${issue.asset.id}`}>
                 <div><strong>{playlist?.items.find(candidate => candidate.id === issue.item)?.title}</strong><small>{issue.asset.name}</small></div>
                 <button disabled={!!busy} onClick={() => {
                   const target = playlist?.items.find(entry => entry.id === issue.item);
@@ -715,16 +726,23 @@ function App() {
     </footer>
 
     <input ref={fileInput} type="file" hidden onChange={filesChosen} />
-    {songTarget && playlist && <SongLibrary target={songTarget === 'browse' ? undefined : songTarget.song}
+    {songTarget && playlist && !packTarget && <SongLibrary
+      target={songTarget.replace ? undefined : songTarget.item?.song} replacing={!!songTarget.item}
       audioFree={!status.active && !audio.source} close={() => setSongTarget(null)}
-      useVariant={async (song, variant) => {
-        const entry = songItem(song, variant, songTarget === 'browse' ? undefined : songTarget);
-        if (songTarget === 'browse') {
+      managePacks={() => setPackTarget(true)}
+      useVariant={async (song, variant, pack) => {
+        const entry = songItem(song, variant, pack, songTarget.item);
+        if (songTarget.item) {
+          await updateItem(entry);
+        } else {
           await save(withItems([...playlist.items, entry]), entry.id);
           setPanel('service');
-        } else {
-          await updateItem(entry);
         }
+      }} />}
+    {packTarget && <SongbookPacks target={typeof packTarget === 'string' ? packTarget : undefined}
+      close={changed => {
+        setPackTarget(null);
+        if (changed && checks) preflight();
       }} />}
     {dialog === 'updates' && !status.active && <UpdatesDialog updates={updates} blocked={updateBlocked} close={() => setDialog(null)} />}
     {editor && <Dialog title={editor.id ? 'Edit playlist item' : 'Add text slides'} close={() => { if (!busy) { setEditor(null); clearFeedback(); } }}

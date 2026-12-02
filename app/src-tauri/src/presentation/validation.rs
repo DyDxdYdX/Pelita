@@ -6,7 +6,7 @@ use quick_xml::{
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{Cursor, Read, Seek, SeekFrom},
+    io::{Cursor, Read, Seek},
     path::Path,
 };
 use zip::{CompressionMethod, ZipArchive};
@@ -51,7 +51,8 @@ fn validate_archive(
     expanded: &mut u64,
     control: &Control,
 ) -> Result<Format> {
-    let entry_count = bounded_directory(&mut source)?;
+    let entry_count = crate::archive::bounded_directory(&mut source, MAX_ENTRIES, u32::MAX)
+        .map_err(invalid_archive)?;
     let mut archive = ZipArchive::new(source).map_err(invalid_archive)?;
     if archive.len() != entry_count || archive.offset() != 0 {
         return Err(invalid_archive(
@@ -162,45 +163,6 @@ fn validate_archive(
         return Err(Error::invalid("Choose an unencrypted .pptx presentation with 1–100 slides and valid slide dimensions."));
     }
     Ok(format)
-}
-
-fn bounded_directory(source: &mut (impl Read + Seek)) -> Result<usize> {
-    // Check the entry count before the ZIP reader allocates a central-directory index.
-    let length = source.seek(SeekFrom::End(0)).map_err(invalid_archive)?;
-    let window = length.min(22 + u64::from(u16::MAX));
-    source
-        .seek(SeekFrom::Start(length - window))
-        .map_err(invalid_archive)?;
-    let mut tail = vec![0; window as usize];
-    source.read_exact(&mut tail).map_err(invalid_archive)?;
-    let last = tail.len().saturating_sub(22);
-    for start in (0..=last).rev() {
-        let footer = &tail[start..];
-        if footer.len() < 22 || !footer.starts_with(b"PK\x05\x06") {
-            continue;
-        }
-        let field = |offset| u16::from_le_bytes([footer[offset], footer[offset + 1]]);
-        if footer.len() != 22 + usize::from(field(20)) {
-            continue;
-        }
-        let count = usize::from(field(10));
-        if field(4) != 0
-            || field(6) != 0
-            || field(8) != field(10)
-            || !(1..=MAX_ENTRIES).contains(&count)
-        {
-            return Err(invalid_archive(
-                "Too many archive parts or unsupported ZIP directory.",
-            ));
-        }
-        let size = u32::from_le_bytes(footer[12..16].try_into().unwrap());
-        let offset = u32::from_le_bytes(footer[16..20].try_into().unwrap());
-        if u64::from(size) + u64::from(offset) != length - window + start as u64 {
-            return Err(invalid_archive("Invalid archive directory bounds."));
-        }
-        return Ok(count);
-    }
-    Err(invalid_archive("Missing archive directory."))
 }
 
 fn safe_part(name: &str) -> bool {

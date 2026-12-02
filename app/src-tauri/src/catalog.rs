@@ -1,5 +1,5 @@
 use crate::{
-    describe, operator,
+    describe, operator, packs,
     store::{preflight_items, valid_label, Content, Item, Missing, Slide, Store},
     Outcome,
 };
@@ -47,12 +47,15 @@ pub const SCHEMA: &str = "
 pub struct SongLink {
     pub song: Uuid,
     pub variant: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct Collection {
     id: String,
     name: String,
+    pack: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -75,9 +78,10 @@ pub struct SongDetail {
     song: Song,
     preferred: Option<String>,
     variants: Vec<Variant>,
+    pack: Option<String>,
 }
 
-fn normalized(value: &str) -> String {
+pub fn normalized(value: &str) -> String {
     value
         .nfkc()
         .flat_map(char::to_lowercase)
@@ -123,7 +127,11 @@ fn song_row(row: &Row<'_>) -> rusqlite::Result<Song> {
     })
 }
 
-fn search(database: &Connection, collection: Option<Uuid>, query: &str) -> Outcome<Vec<Song>> {
+pub(crate) fn search(
+    database: &Connection,
+    collection: Option<Uuid>,
+    query: &str,
+) -> Outcome<Vec<Song>> {
     if query.chars().count() > 160 {
         return Err("Enter up to 160 search characters.".into());
     }
@@ -133,7 +141,8 @@ fn search(database: &Connection, collection: Option<Uuid>, query: &str) -> Outco
         let mut statement = database
             .prepare_cached(
                 "SELECT id, collection, title, number FROM songs
-             WHERE ?1 IS NULL OR collection = ?1
+             WHERE (?1 IS NULL OR collection = ?1)
+               AND collection IN (SELECT id FROM active_song_collections)
              ORDER BY title COLLATE NOCASE, collection, number_key, id LIMIT 101",
             )
             .map_err(describe)?;
@@ -153,6 +162,7 @@ fn search(database: &Connection, collection: Option<Uuid>, query: &str) -> Outco
             "SELECT id, collection, title, number FROM (
              SELECT id, collection, title, number, number_key, 0 AS tier, 0.0 AS score
              FROM songs WHERE number_key = ?2 AND (?1 IS NULL OR collection = ?1)
+               AND collection IN (SELECT id FROM active_song_collections)
              UNION ALL
              SELECT s.id, s.collection, s.title, s.number, s.number_key, 1, rank
              FROM song_search JOIN songs s ON s.rowid = song_search.rowid
@@ -192,10 +202,11 @@ fn variants(database: &Connection, song: &str) -> Outcome<Vec<Variant>> {
     .collect()
 }
 
-fn detail(database: &Connection, id: &str) -> Outcome<SongDetail> {
+pub(crate) fn detail(database: &Connection, id: &str) -> Outcome<SongDetail> {
     let (song, preferred) = database
         .query_row(
-            "SELECT id, collection, title, number, preferred FROM songs WHERE id = ?1",
+            "SELECT id, collection, title, number, preferred FROM songs
+             WHERE id = ?1 AND collection IN (SELECT id FROM active_song_collections)",
             [id],
             |row| Ok((song_row(row)?, row.get(4)?)),
         )
@@ -203,6 +214,7 @@ fn detail(database: &Connection, id: &str) -> Outcome<SongDetail> {
         .map_err(describe)?
         .ok_or("The song no longer exists.")?;
     Ok(SongDetail {
+        pack: packs::owner(database, &song.collection)?,
         song,
         preferred,
         variants: variants(database, id)?,
@@ -222,7 +234,7 @@ fn index_song(database: &Connection, id: &str) -> Outcome<()> {
         if let Content::Slides { slides, .. } = variant.content {
             for slide in slides {
                 if let Slide::Text { text } = slide {
-                    lyrics.extend(text.nfkc());
+                    lyrics.push_str(&text);
                     lyrics.push('\n');
                 }
             }
@@ -231,14 +243,24 @@ fn index_song(database: &Connection, id: &str) -> Outcome<()> {
     database
         .execute("DELETE FROM song_search WHERE rowid = ?1", [rowid])
         .map_err(describe)?;
+    insert_search(database, rowid, &title, &number, &lyrics)
+}
+
+pub fn insert_search(
+    database: &Connection,
+    rowid: i64,
+    title: &str,
+    number: &str,
+    lyrics: &str,
+) -> Outcome<()> {
     database
         .execute(
             "INSERT INTO song_search (rowid, title, lyrics, number) VALUES (?1, ?2, ?3, ?4)",
             params![
                 rowid,
                 title.nfkc().collect::<String>(),
-                lyrics,
-                normalized(&number)
+                lyrics.nfkc().collect::<String>(),
+                normalized(number)
             ],
         )
         .map_err(describe)?;
@@ -258,6 +280,11 @@ fn write_song(database: &mut Connection, song: Song) -> Outcome<SongDetail> {
         return Err("Enter a title up to 160 characters and a number up to 80 characters.".into());
     }
     let transaction = database.transaction().map_err(describe)?;
+    if packs::owner(&transaction, &collection)?.is_some()
+        || packs::song_owner(&transaction, &id)?.is_some()
+    {
+        return Err("Songbook pack songs are read-only.".into());
+    }
     transaction.execute(
         "INSERT INTO songs (id, collection, title, number, number_key) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET collection = excluded.collection, title = excluded.title,
@@ -273,7 +300,9 @@ fn write_song(database: &mut Connection, song: Song) -> Outcome<SongDetail> {
 pub fn variant_item(database: &Connection, link: &SongLink) -> Outcome<Item> {
     let (name, content): (String, String) = database
         .query_row(
-            "SELECT name, content FROM variants WHERE song = ?1 AND id = ?2",
+            "SELECT v.name, v.content FROM variants v JOIN songs s ON s.id = v.song
+             WHERE v.song = ?1 AND v.id = ?2
+             AND s.collection IN (SELECT id FROM active_song_collections)",
             params![link.song.to_string(), link.variant.to_string()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -301,9 +330,13 @@ fn write_variant(store: &Store, song: Uuid, variant: Variant) -> Outcome<SongDet
     let link = SongLink {
         song,
         variant: variant.id,
+        pack: None,
     };
     let mut database = store.database.lock().map_err(describe)?;
     let transaction = database.transaction().map_err(describe)?;
+    if packs::song_owner(&transaction, &song.to_string())?.is_some() {
+        return Err("Songbook pack variants are read-only.".into());
+    }
     let existing = if contains_variant(&transaction, &link)? {
         Some(variant_item(&transaction, &link)?)
     } else {
@@ -372,13 +405,18 @@ pub async fn song_collections(
     operator(&window)?;
     let database = store.database.lock().map_err(describe)?;
     let mut statement = database
-        .prepare("SELECT id, name FROM collections ORDER BY name_key, id")
+        .prepare(
+            "SELECT c.id, c.name, p.id IS NOT NULL FROM active_song_collections c
+                  LEFT JOIN song_packs p ON p.collection = c.id
+                  ORDER BY CASE WHEN p.id IS NULL THEN c.name_key ELSE lower(c.name) END, c.id",
+        )
         .map_err(describe)?;
     let rows = statement
         .query_map([], |row| {
             Ok(Collection {
                 id: row.get(0)?,
                 name: row.get(1)?,
+                pack: row.get(2)?,
             })
         })
         .map_err(describe)?;
@@ -399,6 +437,7 @@ pub async fn create_song_collection(
     Ok(Collection {
         id: id.to_string(),
         name: name.trim().into(),
+        pack: false,
     })
 }
 
@@ -618,6 +657,7 @@ mod tests {
         let link = SongLink {
             song: id,
             variant: clip,
+            pack: None,
         };
         {
             let mut database = store.database.lock().unwrap();
@@ -633,7 +673,8 @@ mod tests {
                 &mut database,
                 &SongLink {
                     song: other,
-                    variant: clip
+                    variant: clip,
+                    pack: None,
                 }
             )
             .is_err());
@@ -642,6 +683,7 @@ mod tests {
                 &SongLink {
                     song: id,
                     variant: text,
+                    pack: None,
                 },
             )
             .unwrap();

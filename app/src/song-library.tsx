@@ -8,10 +8,10 @@ import {
 import { preparePresentation } from './presentations';
 import type { Selection } from './presentation-batch';
 
-type Collection = { id: string; name: string };
+type Collection = { id: string; name: string; pack: boolean };
 type Song = { id: string; collection: string; title: string; number: string };
 type Variant = { id: string; name: string; content: Content };
-type Detail = { song: Song; preferred: string | null; variants: Variant[] };
+type Detail = { song: Song; preferred: string | null; variants: Variant[]; pack: string | null };
 type VariantKind = 'lyrics' | 'deck' | 'video';
 type VariantDraft = { id: string; name: string; format: VariantKind; content?: Content; text: string };
 type Form = { kind: 'collection'; name: string } | { kind: 'song'; song: Song }
@@ -53,11 +53,13 @@ function VariantPreview({ variant, audioFree }: { variant: Variant; audioFree: b
   </section>;
 }
 
-export function SongLibrary({ target, audioFree, close, useVariant }: {
+export function SongLibrary({ target, replacing, audioFree, close, managePacks, useVariant }: {
   target?: SongLink;
+  replacing: boolean;
   audioFree: boolean;
   close: () => void;
-  useVariant: (song: Song, variant: Variant) => Promise<void>;
+  managePacks: () => void;
+  useVariant: (song: Song, variant: Variant, pack: string | null) => Promise<void>;
 }) {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [collection, setCollection] = useState('');
@@ -76,7 +78,7 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
   const searchInput = useRef<HTMLInputElement>(null);
   const fileChoice = useRef<FileChoice | null>(null);
   const variant = detail?.variants.find(entry => entry.id === selected);
-  const link = detail && variant ? { song: detail.song.id, variant: variant.id } : null;
+  const link = detail && variant ? { song: detail.song.id, variant: variant.id, pack: detail.pack ?? undefined } : null;
   const issues = checked && checked.variant === variant ? checked.missing : null;
   const draft = form?.kind === 'variant' ? form.draft : null;
   const finding = !detail && !form && !target;
@@ -122,7 +124,7 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
 
   function showSong(next: Detail, pick: string | null = next.preferred) {
     setDetail(next);
-    setSelected(pick);
+    setSelected(next.variants.some(entry => entry.id === pick) ? pick : next.preferred);
     setChecked(null);
     setForm(null);
   }
@@ -146,7 +148,7 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
   }
 
   function newSong() {
-    const book = collection || collections[0]?.id;
+    const book = collections.find(book => book.id === collection && !book.pack)?.id ?? collections.find(book => !book.pack)?.id;
     if (book) setForm({ kind: 'song', song: { id: newId(), collection: book, title: '', number: '' } });
   }
 
@@ -191,7 +193,7 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
       if (content) await saveVariant(draft, content);
     });
     else if (detail && variant && issues?.length === 0) void run('Saving service…', async () => {
-      await useVariant(detail.song, variant);
+      await useVariant(detail.song, variant, detail.pack);
       close();
     });
   }
@@ -236,14 +238,14 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
   }
 
   const submitLabel = form?.kind === 'collection' ? 'Create collection' : form?.kind === 'song' ? 'Save song'
-    : draft ? 'Save variant' : target ? 'Use in this service item' : 'Add to service';
+    : draft ? 'Save variant' : replacing ? 'Use in this service item' : 'Add to service';
   const disabled = !!busy || (form?.kind === 'collection' ? !form.name.trim()
     : form?.kind === 'song' ? !form.song.title.trim()
     : draft ? !draft.name.trim() || (draft.format === 'lyrics' ? !draft.text.trim() : !draft.content)
     : !variant || issues?.length !== 0);
   const currentDeck = draft?.content?.kind === 'slides' ? draft.content : undefined;
 
-  return <Dialog title={target ? 'Choose service variant' : 'Song library'}
+  return <Dialog title={replacing ? 'Choose service variant' : 'Song library'}
     close={() => { if (!operation.current) close(); }} onSubmit={form || variant ? submit : undefined} submitLabel={submitLabel} disabled={disabled}>
     <input ref={input} type="file" hidden onChange={filesChosen} />
     {finding && <>
@@ -256,8 +258,9 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
       <label>Search songs<input ref={searchInput} type="search" autoComplete="off" maxLength={160}
         placeholder="Title, number, or lyrics" value={query} onChange={event => { setQuery(event.target.value); setResults(null); }} /></label>
       <div className="utility-actions">
-        <button type="button" disabled={!collections.length || !!busy} onClick={newSong}>New song</button>
+        <button type="button" disabled={!collections.some(book => !book.pack) || !!busy} onClick={newSong}>New song</button>
         <button type="button" disabled={!!busy} onClick={() => setForm({ kind: 'collection', name: '' })}>New collection</button>
+        <button type="button" disabled={!!busy} onClick={managePacks}>Songbook packs</button>
       </div>
       <section aria-label="Song results" aria-busy={results === null && !searchError}>
         <p role="status">{searchError || (!results ? 'Searching…' : results.length > 100
@@ -290,9 +293,11 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
       </select></label>}
       {!detail.variants.length && <p>This song has no playable variants yet.</p>}
       <div className="utility-actions">
-        <button type="button" disabled={!!busy} onClick={() => setForm({ kind: 'song', song: detail.song })}>Edit song details</button>
-        <button type="button" disabled={!!busy} onClick={() => editVariant()}>New variant</button>
-        {variant && <button type="button" disabled={!!busy} onClick={() => editVariant(variant)}>Edit variant</button>}
+        {!detail.pack && <>
+          <button type="button" disabled={!!busy} onClick={() => setForm({ kind: 'song', song: detail.song })}>Edit song details</button>
+          <button type="button" disabled={!!busy} onClick={() => editVariant()}>New variant</button>
+          {variant && <button type="button" disabled={!!busy} onClick={() => editVariant(variant)}>Edit variant</button>}
+        </>}
         {variant && selected !== detail.preferred && <button type="button" disabled={!!busy}
           onClick={() => void run('Saving preference…', async () => {
             showSong(await invoke<Detail>('prefer_song_variant', { link }));
@@ -301,16 +306,16 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
       {variant && issues === null && !error && <p role="status">Checking variant files…</p>}
       {variant && issues?.length === 0 && <VariantPreview key={variant.id} variant={variant} audioFree={audioFree} />}
       {variant && !!issues?.length && <section className="song-issues" aria-label="Missing variant files">
-        <p>Relink the missing files or choose another variant.</p>
+        <p>{detail.pack ? 'Reinstall the pack or choose another variant.' : 'Relink the missing files or choose another variant.'}</p>
         {issues.map(({ asset }) => {
           const prepared = variant.content.kind === 'slides' && variant.content.presentation && asset.kind === 'png';
           return <div key={asset.id}>
             <span>{asset.name}</span>
-            <button type="button" disabled={!!busy} onClick={() => {
+            {!detail.pack && <button type="button" disabled={!!busy} onClick={() => {
               if (prepared) powerpoint();
               else pickFiles({ accept: acceptKind(asset.kind), only: asset.kind,
                 apply: ([replacement]) => replaceAsset(variant.content, asset.id, replacement) });
-            }}>{prepared ? 'Regenerate' : 'Relink'}</button>
+            }}>{prepared ? 'Regenerate' : 'Relink'}</button>}
           </div>;
         })}
       </section>}
@@ -324,7 +329,7 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
       <label>Printed song number<input maxLength={80} disabled={!!busy} value={form.song.number}
         onChange={event => setForm({ ...form, song: { ...form.song, number: event.target.value } })} /></label>
       <label>Collection<select disabled={!!busy} value={form.song.collection} onChange={event => setForm({ ...form, song: { ...form.song, collection: event.target.value } })}>
-        {collections.map(book => <option key={book.id} value={book.id}>{book.name}</option>)}
+        {collections.filter(book => !book.pack).map(book => <option key={book.id} value={book.id}>{book.name}</option>)}
       </select></label>
     </>}
     {draft && <>
@@ -367,9 +372,9 @@ export function SongLibrary({ target, audioFree, close, useVariant }: {
   </Dialog>;
 }
 
-export function songItem(song: Song, variant: Variant, item?: Item): Item {
+export function songItem(song: Song, variant: Variant, pack: string | null, item?: Item): Item {
   return {
     id: item?.id ?? newId(), title: item?.title ?? song.title, content: variant.content,
-    song: { song: song.id, variant: variant.id },
+    song: { song: song.id, variant: variant.id, pack: pack ?? undefined },
   };
 }

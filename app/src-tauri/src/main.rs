@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
 mod catalog;
 mod media;
+mod packs;
 mod presentation;
 mod projection;
 mod store;
@@ -29,6 +31,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Mutex::new(projection::Session::default()))
         .manage(presentation::Jobs::default())
+        .manage(packs::Import::default())
         .manage(updater::Updates::default())
         .setup(|app| {
             let profile = app.path().app_data_dir()?;
@@ -44,6 +47,11 @@ fn main() {
         })
         .register_asynchronous_uri_scheme_protocol("pelita", media::serve)
         .invoke_handler(tauri::generate_handler![
+            packs::installed_packs,
+            packs::review_pack,
+            packs::finish_pack,
+            packs::pack_impact,
+            packs::change_pack,
             catalog::song_collections,
             catalog::create_song_collection,
             catalog::search_songs,

@@ -255,6 +255,8 @@ svg { flex: none; }
 .issues ul { padding: 0 12px; margin: 0 0 8px; list-style: none; }
 .issues li { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); padding-block: 8px; }
 .issues li > div { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.issues .pack-issue { flex-wrap: wrap; }
+.issues .pack-issue > div { flex-basis: 100%; }
 .statusbar {
   display: flex; gap: 10px; justify-content: space-between; align-items: center;
   min-height: 30px; border-top: 1px solid var(--border);
@@ -328,3 +330,5 @@ kbd {
 .song-preview audio { max-width: 100%; }
 .song-issues { display: grid; gap: 6px; }
 .song-issues > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+
+.pack-license { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12rem; overflow: auto; }

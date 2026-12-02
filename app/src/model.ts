@@ -17,11 +17,13 @@ export type Content =
   | { kind: 'audio'; audio: Asset }
   | { kind: 'video'; video: Asset };
 
-export interface SongLink { song: string; variant: string }
+export interface SongLink { song: string; variant: string; pack?: string }
 export interface Item { id: string; title: string; content: Content; song?: SongLink }
 export interface Playlist { id: string; title: string; items: Item[] }
 export interface Library { schema: number; revision: number; playlists: Playlist[]; selected: string }
 export interface Missing { item: string; asset: Asset }
+export interface PackIssue { item: string; pack: string; reason: string }
+export interface Preflight { missing: Missing[]; packs: PackIssue[] }
 
 export interface Display { name: string; x: number; y: number; width: number; height: number; scale: number }
 export interface DisplayList { displays: Display[]; operator: Display | null; extended: number[]; preferred: number[] }

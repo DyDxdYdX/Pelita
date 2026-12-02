@@ -771,6 +771,7 @@ pub async fn prepare_take(
 ) -> Outcome<Uuid> {
     operator(&window)?;
     let item = store.library.lock().map_err(describe)?.item(id)?;
+    crate::packs::check_take(&*store.database.lock().map_err(describe)?, &item)?;
     for asset in item.assets() {
         store
             .asset(asset)
@@ -813,12 +814,22 @@ pub async fn take(
     window: WebviewWindow,
     app: AppHandle,
     state: Shared<'_>,
+    store: State<'_, Store>,
     token: Uuid,
     index: usize,
 ) -> Outcome<u64> {
     operator(&window)?;
     let mut session = state.lock().map_err(describe)?;
     check(&app, &mut session);
+    let database = store.database.lock().map_err(describe)?;
+    if let Some(candidate) = session
+        .output
+        .as_ref()
+        .and_then(|out| out.pending.as_ref())
+        .filter(|candidate| candidate.token == token)
+    {
+        crate::packs::check_take(&database, &candidate.item)?;
+    }
     session.commit_take(token, index)?;
     Ok(session.revision)
 }

@@ -46,7 +46,7 @@ Verified application screenshots have not yet been added. If you can provide scr
 
 ## Roadmap
 
-Planned work includes a searchable song library, more presentation customization, and installable content extensions. A future extension marketplace is a longer-term idea. Optional LPMI songbook integration depends on the necessary permissions; LPMI content is **not** bundled with Pelita. See the [product plans](docs/developer/README.md) for detail.
+The Song Library supports manual songs and local songbook packs. Pelita ships independently of LPMI content. Optional LPMI distribution depends on the necessary permissions. Presentation customization and extension marketplace discovery remain planned. [Songbook packs](docs/user/preparing-a-service.md#install-a-local-songbook) · [Product plans](docs/developer/README.md)
 
 ## Contributing
 
