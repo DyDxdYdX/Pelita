@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod catalog;
 mod media;
 mod presentation;
 mod projection;
@@ -43,6 +44,14 @@ fn main() {
         })
         .register_asynchronous_uri_scheme_protocol("pelita", media::serve)
         .invoke_handler(tauri::generate_handler![
+            catalog::song_collections,
+            catalog::create_song_collection,
+            catalog::search_songs,
+            catalog::song_detail,
+            catalog::save_song,
+            catalog::save_song_variant,
+            catalog::prefer_song_variant,
+            catalog::check_song_variant,
             store::library,
             store::save_library,
             store::preflight,

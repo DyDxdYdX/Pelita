@@ -9,11 +9,12 @@ import {
   preparePresentation, PresentationSettings, providerLabel, RegeneratePresentation, type Progress,
 } from './presentations';
 import {
-  accompaniment, assetUrl, channel, delay, describe, invoke, newId, type Asset, type Content, type DisplayList,
-  type Intent, type Item, type Kind, type Library, type Missing, type Playlist, type Provider, type SharedIntent, type Slide, type Status,
+  acceptKind, accompaniment, assetUrl, channel, delay, describe, invoke, newId, replaceAsset, textSlides, type Asset, type Content, type DisplayList,
+  type Intent, type Item, type Library, type Missing, type Playlist, type Provider, type SharedIntent, type Slide, type Status,
 } from './model';
 import './projection.css';
 import './style.css';
+import { SongLibrary, songItem } from './song-library';
 import { UpdatesDialog, useUpdates } from './updates';
 
 const emptyStatus: Status = {
@@ -43,16 +44,6 @@ function importedItems(assets: Asset[]): Item[] {
   return items;
 }
 
-function replaceAsset(content: Content, target: string, asset: Asset): Content {
-  if (content.kind === 'video') return { ...content, video: asset };
-  if (content.kind === 'audio') return { ...content, audio: asset };
-  return {
-    ...content,
-    audio: content.audio?.id === target ? asset : content.audio,
-    slides: content.slides.map(slide => slide.kind === 'image' && slide.asset.id === target ? { ...slide, asset } : slide),
-  };
-}
-
 function App() {
   const [library, setLibrary] = useState<Library | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
@@ -71,6 +62,7 @@ function App() {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [playlistEditor, setPlaylistEditor] = useState<PlaylistEditor | null>(null);
   const [dialog, setDialog] = useState<'projector' | 'shared' | 'shortcuts' | 'remove' | 'settings' | 'updates' | null>(null);
+  const [songTarget, setSongTarget] = useState<Item | 'browse' | null>(null);
   const [panel, setPanel] = useState<'service' | 'audio'>('service');
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Item | null>(null);
@@ -101,7 +93,7 @@ function App() {
   const testing = audio.source?.kind === 'test';
   const previewAudio = accompaniment(item);
   const presentation = item?.content.kind === 'slides' ? item.content.presentation : undefined;
-  const hasModal = Boolean(editor || playlistEditor || dialog || regenerateTarget);
+  const hasModal = Boolean(editor || playlistEditor || dialog || regenerateTarget || songTarget);
 
   useEffect(() => {
     if (missing?.length) issuesPanel.current?.scrollIntoView({ block: 'nearest' });
@@ -336,16 +328,11 @@ function App() {
     if (!editor || !playlist) return;
     const current = playlist.items.find(candidate => candidate.id === editor.id);
     const title = editor.title.trim();
-    const blocks = editor.text.split(/^\s*---\s*$/m).map(text => text.trim()).filter(Boolean);
-    if (editor.textDeck && (!blocks.length || blocks.length > 100 || blocks.some(text => [...text].length > 360))) {
-      setProblem('Enter 1–100 text slides with up to 360 characters per slide.');
-      return;
-    }
-    const content: Content = editor.textDeck
-      ? { kind: 'slides', slides: blocks.map(text => ({ kind: 'text', text })), audio: current ? accompaniment(current) ?? null : null }
-      : current!.content;
-    const updated = { id: current?.id ?? newId(), title, content };
     void run('Saving item…', async () => {
+      const content: Content = editor.textDeck
+        ? { kind: 'slides', slides: textSlides(editor.text), audio: current ? accompaniment(current) ?? null : null }
+        : current!.content;
+      const updated = { ...current, id: current?.id ?? newId(), title, content };
       if (current) await updateItem(updated);
       else await save(withItems([...playlist.items, updated]), updated.id);
       setEditor(null);
@@ -504,7 +491,7 @@ function App() {
 
   function updateBlocked() {
     if (latestStatus.current.active) return 'Close projection output before installing the update.';
-    if (operation.current || presentationAbort.current || editor || playlistEditor || regenerateTarget) {
+    if (operation.current || presentationAbort.current || editor || playlistEditor || regenerateTarget || songTarget) {
       return 'Finish saving or importing your work before installing the update.';
     }
     return '';
@@ -530,7 +517,10 @@ function App() {
     <main className="workspace-body">
       <div className="service-header">
         <h1 title={playlist?.title}>{playlist?.title ?? 'Pelita'}</h1>
-        <button disabled={!playlist || !!busy} onClick={preflight}><Icon name="check" />Run preflight</button>
+        <div className="utility-actions">
+          <button disabled={!playlist || !!busy} onClick={() => setSongTarget('browse')}><Icon name="music" />Song library</button>
+          <button disabled={!playlist || !!busy} onClick={preflight}><Icon name="check" />Run preflight</button>
+        </div>
       </div>
 
       <div className="workspace-grid">
@@ -578,6 +568,9 @@ function App() {
               <IconButton icon="pencil" label="Edit item" disabled={!item || !!busy} onClick={() => { clearFeedback(); editItem(); }} />
               <IconButton icon="trash" label="Remove item" disabled={!item || !!busy} onClick={() => { if (item) askRemove(item); }} />
             </div>
+            {item?.song && <div className="item-actions">
+              <button disabled={!!busy} onClick={() => setSongTarget(item)}>Song variants</button>
+            </div>}
             {(item?.content.kind === 'slides' || previewAudio) && <div className="item-actions accompaniment-tools">
               {item?.content.kind === 'slides' && <button disabled={!!busy} onClick={() => openFiles({ type: 'attach', item: item.id })}>{previewAudio ? 'Replace MP3' : 'Attach MP3'}</button>}
               {item?.content.kind === 'slides' && previewAudio && <IconButton icon="x" label="Remove accompaniment" disabled={!!busy} onClick={() => {
@@ -726,6 +719,17 @@ function App() {
     </footer>
 
     <input ref={fileInput} type="file" hidden onChange={filesChosen} />
+    {songTarget && playlist && <SongLibrary target={songTarget === 'browse' ? undefined : songTarget.song}
+      audioFree={!status.active && !audio.source} close={() => setSongTarget(null)}
+      useVariant={async (song, variant) => {
+        const entry = songItem(song, variant, songTarget === 'browse' ? undefined : songTarget);
+        if (songTarget === 'browse') {
+          await save(withItems([...playlist.items, entry]), entry.id);
+          setPanel('service');
+        } else {
+          await updateItem(entry);
+        }
+      }} />}
     {dialog === 'updates' && !status.active && <UpdatesDialog updates={updates} blocked={updateBlocked} close={() => setDialog(null)} />}
     {editor && <Dialog title={editor.id ? 'Edit playlist item' : 'Add text slides'} close={() => { if (!busy) { setEditor(null); clearFeedback(); } }}
       onSubmit={saveItem} submitLabel={editor.id ? 'Save item' : 'Add slides'} disabled={!!busy || !editor.title.trim()}>
@@ -789,10 +793,6 @@ function App() {
       {problem && <p role="alert" className="problem">{problem}</p>}
     </Dialog>}
   </div>;
-}
-
-function acceptKind(kind: Kind) {
-  return kind === 'jpeg' || kind === 'png' ? '.png,.jpg,.jpeg' : `.${kind}`;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Dialog } from './components';
-import { channel, describe, invoke, newId, type Presentation, type Provider, type Slide } from './model';
+import { channel, describe, invoke, newId, type Presentation, type Provider, type Slide, type SongLink } from './model';
 
 export interface Progress { message: string; completed: number | null; total: number | null }
 
@@ -31,7 +31,8 @@ export const providerLabel: Record<Provider, string> = {
 };
 
 export async function preparePresentation(
-  request: { kind: 'source'; id: string } | { kind: 'regenerate'; item: string; provider: Provider | null },
+  request: { kind: 'source'; id: string } | { kind: 'regenerate'; item: string; provider: Provider | null }
+    | { kind: 'regenerate_variant'; link: SongLink },
   update: (progress: Progress) => void,
   signal: AbortSignal,
 ) {

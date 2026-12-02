@@ -1,4 +1,5 @@
-use crate::{describe, operator, presentation, Outcome};
+use crate::{catalog, describe, operator, presentation, Outcome};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -106,6 +107,8 @@ pub struct Item {
     pub id: Uuid,
     pub title: String,
     pub content: Content,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song: Option<catalog::SongLink>,
 }
 
 impl Item {
@@ -131,7 +134,7 @@ impl Item {
         }
     }
 
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         let content_valid = match &self.content {
             Content::Slides {
                 slides,
@@ -188,7 +191,7 @@ pub struct Library {
     selected: Uuid,
 }
 
-fn valid_label(value: &str, max: usize) -> bool {
+pub fn valid_label(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max
 }
 
@@ -244,6 +247,7 @@ impl Library {
 pub struct Store {
     pub root: PathBuf,
     pub library: Mutex<Library>,
+    pub database: Mutex<Connection>,
     upload: Mutex<Option<Upload>>,
     profile_lock: File,
     writes: tokio::sync::RwLock<()>,
@@ -261,12 +265,7 @@ impl Store {
             .open(root.join("profile.lock"))
             .map_err(describe)?;
         lock.try_lock().map_err(|error| format!("Could not lock the Pelita profile. Close the other instance or check the data directory. {error}"))?;
-        let library = match fs::read(root.join("services.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(describe)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::empty(),
-            Err(error) => return Err(describe(error)),
-        };
-        library.validate()?;
+        let (database, library) = open_database(&root)?;
         let staging = root.join("staging");
         // A cancelled Office call may still hold an old staged copy open on Windows.
         if staging.exists() {
@@ -278,6 +277,7 @@ impl Store {
         Ok(Self {
             root,
             library: Mutex::new(library),
+            database: Mutex::new(database),
             upload: Mutex::new(None),
             profile_lock: lock,
             writes: Default::default(),
@@ -321,7 +321,9 @@ impl Store {
             .flat_map(|playlist| &playlist.items)
             .flat_map(Item::assets)
             .collect();
+        let mut links = HashSet::new();
         for item in next.playlists.iter().flat_map(|playlist| &playlist.items) {
+            links.extend(item.song.as_ref());
             for asset in item.assets() {
                 if !existing.contains(asset) {
                     self.asset(asset)
@@ -329,17 +331,19 @@ impl Store {
                 }
             }
         }
-        next.revision += 1;
-        let temporary = self.root.join("services.tmp");
-        let mut file = File::create(&temporary).map_err(describe)?;
-        serde_json::to_writer(&mut file, &next).map_err(describe)?;
-        file.sync_all().map_err(describe)?;
-        drop(file);
-        fs::rename(temporary, self.root.join("services.json")).map_err(describe)?;
-        #[cfg(unix)]
-        if let Ok(directory) = File::open(&self.root) {
-            let _ = directory.sync_all();
+        let database = self.database.lock().map_err(describe)?;
+        for link in links {
+            if !catalog::contains_variant(&database, link)? {
+                return Err("The song variant no longer exists.".into());
+            }
         }
+        next.revision += 1;
+        database
+            .execute(
+                "UPDATE service_store SET document = ?1 WHERE id = 1",
+                [serde_json::to_string(&next).map_err(describe)?],
+            )
+            .map_err(describe)?;
         *current = next.clone();
         Ok(next)
     }
@@ -347,6 +351,51 @@ impl Store {
     pub fn asset(&self, asset: &Asset) -> Outcome<PathBuf> {
         checked_asset(&self.root, asset)
     }
+}
+
+fn open_database(root: &Path) -> Outcome<(Connection, Library)> {
+    let mut database = Connection::open(root.join("library.sqlite3")).map_err(describe)?;
+    database
+        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
+        .map_err(describe)?;
+    let version: u32 = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(describe)?;
+    if version == 0 {
+        let library: Library = match fs::read(root.join("services.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(describe)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::empty(),
+            Err(error) => return Err(describe(error)),
+        };
+        library.validate()?;
+        let transaction = database.transaction().map_err(describe)?;
+        transaction
+            .execute_batch(catalog::SCHEMA)
+            .map_err(describe)?;
+        transaction
+            .execute(
+                "INSERT INTO service_store (id, document) VALUES (1, ?1)",
+                [serde_json::to_string(&library).map_err(describe)?],
+            )
+            .map_err(describe)?;
+        catalog::insert_collection(&transaction, Uuid::new_v4(), "My songs")?;
+        transaction
+            .pragma_update(None, "user_version", 1)
+            .map_err(describe)?;
+        transaction.commit().map_err(describe)?;
+    } else if version != 1 {
+        return Err("This library database requires a different version of Pelita.".into());
+    }
+    let document: String = database
+        .query_row(
+            "SELECT document FROM service_store WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(describe)?;
+    let library: Library = serde_json::from_str(&document).map_err(describe)?;
+    library.validate()?;
+    Ok((database, library))
 }
 
 fn checked_asset(root: &Path, asset: &Asset) -> Outcome<PathBuf> {
@@ -425,32 +474,34 @@ pub async fn preflight(
         .cloned()
         .ok_or("Service no longer exists.")?;
     let root = store.root.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut damage = HashMap::new();
-        let mut missing = Vec::new();
-        for item in &playlist.items {
-            let damaged = item.presentation().map(|reference| {
-                damage
-                    .entry(reference.id)
-                    .or_insert_with(|| presentation::damaged_slides(&root, reference))
-            });
-            for asset in item.assets() {
-                if damaged
-                    .as_ref()
-                    .is_some_and(|slides| slides.contains(&asset.id))
-                    || checked_asset(&root, asset).is_err()
-                {
-                    missing.push(Missing {
-                        item: item.id,
-                        asset: asset.clone(),
-                    });
-                }
+    tauri::async_runtime::spawn_blocking(move || preflight_items(&root, &playlist.items))
+        .await
+        .map_err(describe)
+}
+
+pub fn preflight_items(root: &Path, items: &[Item]) -> Vec<Missing> {
+    let mut damage = HashMap::new();
+    let mut missing = Vec::new();
+    for item in items {
+        let damaged = item.presentation().map(|reference| {
+            damage
+                .entry(reference.id)
+                .or_insert_with(|| presentation::damaged_slides(root, reference))
+        });
+        for asset in item.assets() {
+            if damaged
+                .as_ref()
+                .is_some_and(|slides| slides.contains(&asset.id))
+                || checked_asset(root, asset).is_err()
+            {
+                missing.push(Missing {
+                    item: item.id,
+                    asset: asset.clone(),
+                });
             }
         }
-        missing
-    })
-    .await
-    .map_err(describe)
+    }
+    missing
 }
 
 #[derive(Deserialize)]
@@ -669,6 +720,7 @@ mod tests {
         let mut draft = initial.clone();
         let id = Uuid::new_v4();
         draft.playlists[0].items.push(Item {
+            song: None,
             id,
             title: "Opening hymn".into(),
             content: Content::Slides {
@@ -700,6 +752,59 @@ mod tests {
     }
 
     #[test]
+    fn legacy_service_migration_retries_and_keeps_its_source_and_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let legacy = root.join("services.json");
+        fs::write(&legacy, "incomplete").unwrap();
+        assert!(Store::open(root.to_owned()).is_err());
+        let playlist = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let media = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let document = serde_json::json!({
+            "schema": 1, "revision": 17, "selected": playlist,
+            "playlists": [
+                { "id": Uuid::new_v4(), "title": "Earlier service", "items": [] },
+                { "id": playlist, "title": "Morning service", "items": [
+                    { "id": first, "title": "Welcome", "content": {
+                        "kind": "slides", "slides": [{ "kind": "text", "text": "Welcome friends" }], "audio": null
+                    }},
+                    { "id": second, "title": "Morning song", "content": { "kind": "audio", "audio": {
+                        "id": media, "group": group, "kind": "mp3", "name": "invented.mp3", "size": 12
+                    }}}
+                ]}
+            ]
+        });
+        let original = serde_json::to_vec_pretty(&document).unwrap();
+        fs::write(&legacy, &original).unwrap();
+        let display = root.join("preferred-display.json");
+        let converter = root.join("presentation-settings.json");
+        fs::write(&display, br#"{"name":"Audience"}"#).unwrap();
+        fs::write(&converter, br#"{"provider":"libreoffice"}"#).unwrap();
+
+        let store = Store::open(root.to_owned()).unwrap();
+        let library = store.library.lock().unwrap().clone();
+        assert_eq!(serde_json::to_value(&library).unwrap(), document);
+        let saved = store.save(library).unwrap();
+        assert_eq!(saved.revision, 18);
+        drop(store);
+
+        let reopened = Store::open(root.to_owned()).unwrap();
+        let saved = reopened.library.lock().unwrap();
+        assert_eq!(saved.revision, 18);
+        assert_eq!(saved.playlists[1].items[0].id, first);
+        assert_eq!(saved.playlists[1].items[1].assets()[0].id, media);
+        assert_eq!(fs::read(legacy).unwrap(), original);
+        assert_eq!(fs::read(&display).unwrap(), br#"{"name":"Audience"}"#);
+        assert_eq!(
+            fs::read(&converter).unwrap(),
+            br#"{"provider":"libreoffice"}"#
+        );
+    }
+
+    #[test]
     fn a_missing_asset_blocks_new_references_and_remains_repairable() {
         let path = std::env::temp_dir().join(format!("pelita-assets-test-{}", Uuid::new_v4()));
         let store = Store::open(path.clone()).unwrap();
@@ -712,6 +817,7 @@ mod tests {
             size: 12,
         };
         draft.playlists[0].items.push(Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Special music".into(),
             content: Content::Audio {

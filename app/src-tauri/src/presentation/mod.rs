@@ -376,16 +376,19 @@ fn is_pptx(path: &Path) -> bool {
 pub async fn pick_presentations(
     window: WebviewWindow,
     jobs: State<'_, Jobs>,
+    multiple: Option<bool>,
 ) -> Outcome<Vec<Selection>> {
     operator(&window)?;
-    let files = rfd::AsyncFileDialog::new()
+    let dialog = rfd::AsyncFileDialog::new()
         .set_parent(&window)
-        .add_filter("PowerPoint presentations", &["pptx"])
-        .pick_files()
-        .await;
+        .add_filter("PowerPoint presentations", &["pptx"]);
+    let files = if multiple.unwrap_or(true) {
+        dialog.pick_files().await.unwrap_or_default()
+    } else {
+        dialog.pick_file().await.into_iter().collect()
+    };
     jobs.sources.lock().map_err(describe)?.remember(
         files
-            .unwrap_or_default()
             .into_iter()
             .map(|file| file.path().to_owned())
             .collect(),
@@ -510,7 +513,7 @@ pub async fn choose_libreoffice(
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PresentationRequest {
     Source {
         id: Uuid,
@@ -518,6 +521,9 @@ pub enum PresentationRequest {
     Regenerate {
         item: Uuid,
         provider: Option<ProviderId>,
+    },
+    RegenerateVariant {
+        link: crate::catalog::SongLink,
     },
 }
 
@@ -549,13 +555,27 @@ pub async fn import_presentation(
                 .into_owned();
             (path, name, None, None)
         }
-        PresentationRequest::Regenerate { item: id, provider } => {
-            let item = store
-                .library
-                .lock()
-                .map_err(Error::storage)?
-                .item(id)
-                .map_err(Error::access)?;
+        request => {
+            let (item, provider) = match request {
+                PresentationRequest::Regenerate { item, provider } => (
+                    store
+                        .library
+                        .lock()
+                        .map_err(Error::storage)?
+                        .item(item)
+                        .map_err(Error::access)?,
+                    provider,
+                ),
+                PresentationRequest::RegenerateVariant { link } => (
+                    crate::catalog::variant_item(
+                        &*store.database.lock().map_err(Error::storage)?,
+                        &link,
+                    )
+                    .map_err(Error::access)?,
+                    None,
+                ),
+                PresentationRequest::Source { .. } => unreachable!(),
+            };
             let reference = item
                 .presentation()
                 .ok_or_else(|| Error::access("Select an imported PowerPoint item."))?;

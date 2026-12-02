@@ -856,6 +856,7 @@ mod tests {
     fn navigation_and_mask_preserve_transport_and_clamp() {
         let mut session = session();
         let item = Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Hymn".into(),
             content: Content::Slides {
@@ -908,6 +909,7 @@ mod tests {
         }))
         .unwrap();
         let item = Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Imported PowerPoint".into(),
             content: Content::Slides {
@@ -958,6 +960,7 @@ mod tests {
     fn video_requires_current_candidate_and_stops_audio_on_commit() {
         let mut session = session();
         let music = Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Music".into(),
             content: Content::Audio {
@@ -971,6 +974,7 @@ mod tests {
         let token = stage(
             &mut session,
             Item {
+                song: None,
                 id: Uuid::new_v4(),
                 title: "Video".into(),
                 content: Content::Video {

@@ -301,3 +301,13 @@ kbd {
 .converter-status h3 { font-size: 15px; margin: 0 0 4px; }
 .statusbar progress { width: clamp(45px, 12vw, 120px); flex: none; accent-color: var(--accent); }
 .statusbar button { flex: none; }
+
+.song-results { list-style: none; padding: 3px; margin: 6px -3px 0; max-height: min(42dvh, 22rem); overflow: auto; }
+.song-results li + li { margin-top: 4px; }
+.song-results button { width: 100%; justify-items: start; text-align: left; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.song-heading h3, .song-preview h3 { margin: 0; }
+.song-preview { display: grid; justify-items: start; gap: 8px; }
+.song-preview .preview-screen { width: 100%; aspect-ratio: 16 / 9; }
+.song-preview audio { max-width: 100%; }
+.song-issues { display: grid; gap: 6px; }
+.song-issues > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; overflow-wrap: anywhere; }
