@@ -17,7 +17,7 @@ Church volunteers often juggle slides, music, videos, and a projector during one
 - Import PowerPoint presentations as navigable slides with PowerPoint on Windows or LibreOffice. Prepared presentations work offline without the converter installed.
 - Import PNG or JPEG images and static PDF pages as slides. Play local MP4 videos or MP3 audio.
 - Select an item in a private **Preview**, then press **Take** to put it on the projector. Move through live slides with buttons or keyboard shortcuts.
-- Use **Black**, **Restore**, and **Clear** to manage the audience display. Choose an extended projector display, or use the **Single / mirrored** presentation mode.
+- Use **Black**, **Restore**, and **Clear** across one or more extended audience displays, or present in **Single / mirrored** mode.
 - Run **preflight** to find unavailable media and relink a file or skip an affected item.
 
 Supported playback can vary with the computer's media decoder and display setup. See [media support](docs/user/media-support.md) and [presenting](docs/user/presenting.md) before a service.
@@ -26,16 +26,16 @@ Supported playback can vary with the computer's media decoder and display setup.
 
 [Download Pelita from GitHub Releases](https://github.com/DyDxdYdX/Pelita/releases).
 
-The published **v0.1.0-alpha.2** release includes a Windows x64 installer (`.exe`), macOS installers for Apple Silicon and Intel (`.dmg`), and Linux x64 packages (`.AppImage` and `.deb`). Choose the file for your computer from that release's **Assets** list. These are experimental builds; platform and hardware validation is still in progress. The Windows installer is unsigned, and the macOS builds are not notarized, so your operating system may ask you to review the app before opening it. Keep normal system security protections enabled.
+Choose the Windows x64 (`.exe`), macOS Apple Silicon or Intel (`.dmg`), or Linux x64 (`.AppImage` or `.deb`) package from a release's **Assets** list. These are experimental builds. The Windows installer is unsigned, and macOS builds can prompt for approval because they are not notarized.
 
-For installation and first-use steps, see the [Getting Started guide](docs/user/getting-started.md).
+For installation, first-use steps, and how to update Pelita, see the [Getting Started guide](docs/user/getting-started.md).
 
 ## Get started
 
 1. Install and open Pelita.
 2. Select **New service** and name your worship service, or use the existing service.
 3. Add **Text slides**, **Import PowerPoint**, and **Import files**, then put the playlist in service order.
-4. Connect your projector, choose it under **Projector**, and select **Confirm display**. For a shared screen, use **Single / mirrored**.
+4. Connect your projectors, select the audience displays under **Projector**, and choose **Confirm output**. For a shared screen, use **Single / mirrored**.
 5. Select an item, check the private **Preview**, then press **Take** when you are ready to show it.
 
 Before Sabbath worship, run **Run preflight** and rehearse the service. The [user guide](docs/user/README.md) walks through preparation, presenting, and recovery.
@@ -46,7 +46,7 @@ Verified application screenshots have not yet been added. If you can provide scr
 
 ## Roadmap
 
-Planned work includes a searchable song library, more presentation customization, and installable content extensions. A future extension marketplace is a longer-term idea. Optional LPMI songbook integration depends on the necessary permissions; LPMI content is **not** bundled with Pelita. See the [product plans](docs/developer/README.md) for detail.
+The Song Library supports manual songs and local songbook packs. Pelita ships independently of LPMI content. Optional LPMI distribution depends on the necessary permissions. Presentation customization and extension marketplace discovery remain planned. [Songbook packs](docs/user/preparing-a-service.md#install-a-local-songbook) · [Product plans](docs/developer/README.md)
 
 ## Contributing
 

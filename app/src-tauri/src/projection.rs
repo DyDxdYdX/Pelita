@@ -54,6 +54,7 @@ fn extended_target(target: &Display, operator: &Display, topology: &[Display]) -
     // those rectangles can produce a false overlap on an extended desktop.
     target != operator
         && topology.len() >= 2
+        && topology.iter().filter(|display| *display == target).count() == 1
         && CGDisplay::active_displays().is_ok_and(|ids| {
             ids.len() == topology.len()
                 && ids.iter().all(|&id| !CGDisplay::new(id).is_in_mirror_set())
@@ -106,21 +107,45 @@ pub struct Session {
 type Shared<'a> = State<'a, Mutex<Session>>;
 
 struct Output {
-    label: String,
-    display: Display,
+    projectors: Vec<Projector>,
     topology: Vec<Display>,
     mode: Mode,
-    ready: bool,
     suspended: bool,
     opening: Instant,
-    seen: u64,
     video_stopped_at: u64,
     live: Option<Live>,
     pending: Option<Candidate>,
     black: bool,
 }
 
+struct Projector {
+    label: String,
+    display: Display,
+    ready: bool,
+    seen: u64,
+    prepared: Option<Uuid>,
+}
+
 impl Output {
+    fn ready(&self) -> bool {
+        !self.suspended && self.projectors.iter().all(|projector| projector.ready)
+    }
+
+    fn candidate_ready(&self, candidate: &Candidate) -> bool {
+        !matches!(&candidate.item.content, Content::Video { .. })
+            || self
+                .projectors
+                .iter()
+                .all(|projector| projector.prepared == Some(candidate.token))
+    }
+
+    fn audio_allowed(&self) -> bool {
+        self.projectors
+            .iter()
+            .all(|projector| projector.seen >= self.video_stopped_at)
+            && self.live.as_ref().and_then(Live::video).is_none()
+    }
+
     fn apply(&mut self, intent: Intent) {
         match intent {
             Intent::Black => self.black = true,
@@ -159,7 +184,6 @@ struct Live {
 struct Candidate {
     item: Item,
     token: Uuid,
-    ready: bool,
     failed: bool,
 }
 
@@ -196,17 +220,26 @@ impl Live {
 }
 
 impl Session {
+    pub fn allow_update(&self) -> Outcome<()> {
+        if self.output.is_some() {
+            return Err("Close projection output before installing the update.".into());
+        }
+        Ok(())
+    }
+
     fn commit_take(&mut self, token: Uuid, index: usize) -> Outcome<()> {
         let revision = self.revision + 1;
         let output = self
             .output
             .as_mut()
-            .filter(|out| out.ready)
+            .filter(|out| out.ready())
             .ok_or("Projection is unavailable.")?;
         let candidate = output
             .pending
             .as_ref()
-            .filter(|candidate| candidate.token == token && candidate.ready && !candidate.failed)
+            .filter(|candidate| {
+                candidate.token == token && !candidate.failed && output.candidate_ready(candidate)
+            })
             .ok_or("Prepared content is no longer ready.")?;
         if index != 0
             && !matches!(&candidate.item.content, Content::Slides { slides, .. } if index < slides.len())
@@ -248,11 +281,13 @@ impl Session {
     }
 
     pub fn allows_media(&self, label: &str, group: Uuid, id: Uuid) -> bool {
-        let Some(output) = self
-            .output
-            .as_ref()
-            .filter(|output| output.label == label && output.ready)
-        else {
+        let Some(output) = self.output.as_ref().filter(|output| {
+            output.ready()
+                && output
+                    .projectors
+                    .iter()
+                    .any(|projector| projector.label == label)
+        }) else {
             return false;
         };
         let matches = |asset: &Asset| asset.group == group && asset.id == id;
@@ -287,6 +322,10 @@ fn current(window: &WebviewWindow) -> Option<Display> {
     window.current_monitor().ok().flatten().map(Display::from)
 }
 
+fn placed(window: &WebviewWindow, target: &Display) -> bool {
+    current(window).as_ref() == Some(target) && window.is_fullscreen().unwrap_or(false)
+}
+
 fn main_window(app: &AppHandle) -> Outcome<WebviewWindow> {
     app.get_webview_window("main")
         .ok_or_else(|| "Operator window closed.".into())
@@ -294,9 +333,11 @@ fn main_window(app: &AppHandle) -> Outcome<WebviewWindow> {
 
 fn retire(app: &AppHandle, session: &mut Session, message: &str) {
     if let Some(output) = session.output.take() {
-        if let Some(window) = app.get_webview_window(&output.label) {
-            let _ = window.hide();
-            let _ = window.destroy();
+        for projector in output.projectors {
+            if let Some(window) = app.get_webview_window(&projector.label) {
+                let _ = window.hide();
+                let _ = window.destroy();
+            }
         }
         if output.mode == Mode::Shared {
             if let Ok(main) = main_window(app) {
@@ -314,35 +355,42 @@ fn check(app: &AppHandle, session: &mut Session) {
     let Some(output) = &mut session.output else {
         return;
     };
-    let Some(window) = app.get_webview_window(&output.label) else {
-        retire(
-            app,
-            session,
-            "Output closed. Confirm a display and Take again.",
-        );
-        return;
-    };
+    let mut placement_ok = true;
+    for projector in &output.projectors {
+        let Some(window) = app.get_webview_window(&projector.label) else {
+            retire(
+                app,
+                session,
+                "Output closed. Confirm output and Take again.",
+            );
+            return;
+        };
+        if !output.suspended {
+            placement_ok &= if projector.ready {
+                placed(&window, &projector.display)
+            } else {
+                output.opening.elapsed() < Duration::from_secs(8)
+            };
+        }
+    }
     if output.suspended {
         return;
     }
-    let topology_ok = monitors(&window).is_ok_and(|list| list == output.topology);
-    let separation_ok = output.mode == Mode::Shared
-        || main_window(app)
-            .ok()
-            .and_then(|main| current(&main))
-            .is_some_and(|main| extended_target(&output.display, &main, &output.topology));
-    let placement_ok = if output.ready {
-        current(&window).as_ref() == Some(&output.display)
-            && window.is_fullscreen().unwrap_or(false)
-    } else {
-        output.opening.elapsed() < Duration::from_secs(8)
-    };
-    if topology_ok && separation_ok && placement_ok {
+    if placement_ok
+        && main_window(app).is_ok_and(|main| {
+            monitors(&main).is_ok_and(|list| list == output.topology)
+                && (output.mode == Mode::Shared
+                    || current(&main).is_some_and(|operator| {
+                        output.projectors.iter().all(|projector| {
+                            extended_target(&projector.display, &operator, &output.topology)
+                        })
+                    }))
+        })
+    {
         return;
     }
-    if output.mode == Mode::Shared && output.ready {
+    if output.mode == Mode::Shared && output.ready() {
         output.suspended = true;
-        output.ready = false;
         if output.live.as_ref().and_then(Live::video).is_some() {
             output.video_stopped_at = session.revision + 1;
         }
@@ -356,7 +404,7 @@ fn check(app: &AppHandle, session: &mut Session) {
         retire(
             app,
             session,
-            "Projection suspended. Confirm a display and Take again.",
+            "Projection suspended. Confirm output and Take again.",
         );
     }
 }
@@ -365,29 +413,50 @@ fn check(app: &AppHandle, session: &mut Session) {
 pub struct DisplayList {
     displays: Vec<Display>,
     operator: Option<Display>,
-    preferred: Option<usize>,
+    extended: Vec<usize>,
+    preferred: Vec<usize>,
 }
 
 #[tauri::command]
 pub async fn displays(window: WebviewWindow, store: State<'_, Store>) -> Outcome<DisplayList> {
     operator(&window)?;
     let displays = monitors(&window)?;
-    let saved: Option<Display> = fs::read(store.root.join("preferred-display.json"))
+    let operator = current(&window);
+    let extended: Vec<_> = displays
+        .iter()
+        .enumerate()
+        .filter(|(_, display)| {
+            operator
+                .as_ref()
+                .is_some_and(|operator| extended_target(display, operator, &displays))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let saved: Vec<Display> = fs::read(store.root.join("preferred-display.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        .and_then(|bytes| {
+            serde_json::from_slice(&bytes)
+                .or_else(|_| serde_json::from_slice::<Display>(&bytes).map(|display| vec![display]))
+                .ok()
+        })
+        .unwrap_or_default();
     let preferred = saved
-        .filter(|saved| !saved.name.is_empty())
-        .and_then(|saved| {
-            let mut matches = displays
+        .iter()
+        .map(|saved| {
+            if !unique_name(saved, &displays) {
+                return None;
+            }
+            extended
                 .iter()
-                .enumerate()
-                .filter(|(_, display)| display.name == saved.name);
-            let (index, target) = matches.next()?;
-            (matches.next().is_none() && target == &saved).then_some(index)
-        });
+                .copied()
+                .find(|&index| &displays[index] == saved)
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default();
     Ok(DisplayList {
         displays,
-        operator: current(&window),
+        operator,
+        extended,
         preferred,
     })
 }
@@ -397,58 +466,75 @@ pub async fn confirm(
     window: WebviewWindow,
     app: AppHandle,
     state: Shared<'_>,
+    store: State<'_, Store>,
     topology: Vec<Display>,
-    index: Option<usize>,
+    mut indices: Vec<usize>,
     mode: Mode,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let mut session = state.lock().map_err(describe)?;
     let actual = monitors(&window)?;
     if actual != topology {
         return Err("Displays changed. Refresh before confirming.".into());
     }
     let operator_display = current(&window).ok_or("Operator display unavailable.")?;
-    let target = if mode == Mode::Extended {
-        let target = actual
-            .get(index.ok_or("Select a projector.")?)
-            .ok_or("Select a projector.")?;
-        if !extended_target(target, &operator_display, &actual) {
-            return Err(
-                "Choose a verified extended display separate from the operator window.".into(),
-            );
+    let targets = if mode == Mode::Extended {
+        indices.sort_unstable();
+        if indices.is_empty() || indices.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("Select one or more distinct projector displays.".into());
         }
-        target.clone()
+        indices
+            .into_iter()
+            .map(|index| {
+                actual
+                    .get(index)
+                    .filter(|target| extended_target(target, &operator_display, &actual))
+                    .cloned()
+                    .ok_or("Choose verified extended displays separate from the operator window.")
+            })
+            .collect::<Result<Vec<_>, _>>()?
     } else {
-        operator_display
+        vec![operator_display]
     };
 
     retire(&app, &mut session, "Opening black output…");
     session.generation += 1;
-    let label = format!("projector-{}", session.generation);
-    session.output = Some(Output {
-        label: label.clone(),
-        display: target.clone(),
+    let output = Output {
+        projectors: targets
+            .into_iter()
+            .enumerate()
+            .map(|(index, display)| Projector {
+                label: format!("projector-{}-{index}", session.generation),
+                display,
+                ready: false,
+                seen: 0,
+                prepared: None,
+            })
+            .collect(),
         topology: actual,
         mode,
-        ready: false,
         suspended: false,
         opening: Instant::now(),
-        seen: 0,
         video_stopped_at: 0,
         live: None,
         pending: None,
         black: true,
-    });
+    };
 
-    let opened = (|| {
-        let builder =
-            WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("projector.html".into()))
-                .title("Pelita Output")
-                .visible(false)
-                .decorations(false)
-                .focused(mode == Mode::Shared)
-                .skip_taskbar(true)
-                .background_color(tauri::webview::Color(0, 0, 0, 255));
+    let opened = output.projectors.iter().try_for_each(|target| {
+        let builder = WebviewWindowBuilder::new(
+            &app,
+            &target.label,
+            WebviewUrl::App("projector.html".into()),
+        )
+        .title("Pelita Output")
+        .visible(false)
+        .decorations(false)
+        .focused(mode == Mode::Shared)
+        .skip_taskbar(true)
+        .background_color(tauri::webview::Color(0, 0, 0, 255));
+        let target = &target.display;
         #[cfg(target_os = "macos")]
         let builder = builder
             .position(
@@ -471,26 +557,36 @@ pub async fn confirm(
             projector.as_ref().set_focus().map_err(describe)?;
         }
         Ok(())
-    })();
+    });
+    session.output = Some(output);
     if opened.is_err() {
         retire(&app, &mut session, "Could not open projection.");
     }
     opened
 }
 
-fn remember_display(store: &Store, output: &Output) {
-    let target = &output.display;
-    if target.name.is_empty()
-        || output
-            .topology
+fn unique_name(target: &Display, topology: &[Display]) -> bool {
+    !target.name.is_empty()
+        && topology
             .iter()
             .filter(|display| display.name == target.name)
             .count()
-            != 1
+            == 1
+}
+
+fn remember_displays(store: &Store, output: &Output) {
+    let targets: Vec<_> = output
+        .projectors
+        .iter()
+        .map(|projector| &projector.display)
+        .collect();
+    if !targets
+        .iter()
+        .all(|target| unique_name(target, &output.topology))
     {
         return;
     }
-    if let Ok(bytes) = serde_json::to_vec(target) {
+    if let Ok(bytes) = serde_json::to_vec(&targets) {
         let path = store.root.join("preferred-display.tmp");
         if fs::write(&path, bytes).is_ok() {
             let _ = fs::rename(path, store.root.join("preferred-display.json"));
@@ -506,6 +602,7 @@ pub struct Frame {
     video: Option<Video>,
     candidate: Option<Video>,
     shared: bool,
+    muted: bool,
 }
 
 #[derive(Deserialize)]
@@ -523,29 +620,30 @@ pub async fn projector(
     store: State<'_, Store>,
     feedback: Feedback,
 ) -> Outcome<Option<Frame>> {
-    let mut session = state.lock().map_err(describe)?;
-    check(&app, &mut session);
+    let mut guard = state.lock().map_err(describe)?;
+    let session = &mut *guard;
+    check(&app, session);
     let revision = session.revision;
-    let Some(output) = session
-        .output
-        .as_mut()
-        .filter(|out| out.label == window.label())
+    let Some(output) = session.output.as_mut() else {
+        return Ok(None);
+    };
+    let Some((index, projector)) = output
+        .projectors
+        .iter_mut()
+        .enumerate()
+        .find(|(_, projector)| projector.label == window.label())
     else {
         return Ok(None);
     };
-    let newly_ready = !output.ready
-        && !output.suspended
-        && current(&window).as_ref() == Some(&output.display)
-        && window.is_fullscreen().unwrap_or(false);
+    let newly_ready = !projector.ready && !output.suspended && placed(&window, &projector.display);
     if newly_ready {
-        output.ready = true;
-        if output.mode == Mode::Extended {
-            remember_display(&store, output);
-        }
+        projector.ready = true;
     }
-    output.seen = output.seen.max(feedback.seen.min(revision));
+    projector.seen = projector.seen.max(feedback.seen.min(revision));
     if let Some(candidate) = &mut output.pending {
-        candidate.ready |= feedback.ready == Some(candidate.token);
+        if feedback.ready == Some(candidate.token) {
+            projector.prepared = feedback.ready;
+        }
         candidate.failed |= feedback.failed == Some(candidate.token);
     }
     if output
@@ -559,10 +657,12 @@ pub async fn projector(
         output.video_stopped_at = revision + 1;
         session.revision += 1;
         session.message = "Video playback failed. Take another item or retry.".into();
-    } else if newly_ready {
-        session.message = "Display confirmed. Ready to Take.".into();
+    } else if newly_ready && output.ready() {
+        if output.mode == Mode::Extended {
+            remember_displays(&store, output);
+        }
+        session.message = "Output confirmed. Ready to Take.".into();
     }
-    let output = session.output.as_ref().ok_or("Output closed.")?;
     Ok(Some(Frame {
         revision: session.revision,
         black: output.black,
@@ -579,6 +679,7 @@ pub async fn projector(
                 _ => None,
             }),
         shared: output.mode == Mode::Shared,
+        muted: index != 0,
     }))
 }
 
@@ -639,21 +740,24 @@ pub async fn status(window: WebviewWindow, app: AppHandle, state: Shared<'_>) ->
     Ok(Status {
         revision: session.revision,
         message: session.message.clone(),
-        ready: output.is_some_and(|output| output.ready),
-        opening: output.is_some_and(|output| !output.ready && !output.suspended),
+        ready: output.is_some_and(Output::ready),
+        opening: output.is_some_and(|output| !output.ready() && !output.suspended),
         active: output.is_some(),
         shared: output.is_some_and(|output| output.mode == Mode::Shared),
         shared_intent: intent,
         black: output.is_none_or(|output| output.black),
         live,
         audio: session.audio.clone(),
-        audio_allowed: output.is_none_or(|output| {
-            output.seen >= output.video_stopped_at
-                && output.live.as_ref().and_then(Live::video).is_none()
+        audio_allowed: output.is_none_or(Output::audio_allowed),
+        candidate: output.and_then(|output| {
+            output.pending.as_ref().map(|candidate| {
+                (
+                    candidate.token,
+                    output.candidate_ready(candidate),
+                    candidate.failed,
+                )
+            })
         }),
-        candidate: output
-            .and_then(|output| output.pending.as_ref())
-            .map(|candidate| (candidate.token, candidate.ready, candidate.failed)),
     })
 }
 
@@ -667,6 +771,7 @@ pub async fn prepare_take(
 ) -> Outcome<Uuid> {
     operator(&window)?;
     let item = store.library.lock().map_err(describe)?.item(id)?;
+    crate::packs::check_take(&*store.database.lock().map_err(describe)?, &item)?;
     for asset in item.assets() {
         store
             .asset(asset)
@@ -677,11 +782,10 @@ pub async fn prepare_take(
     let output = session
         .output
         .as_mut()
-        .filter(|out| out.ready)
-        .ok_or("Confirm a ready display first.")?;
+        .filter(|out| out.ready())
+        .ok_or("Confirm projection output first.")?;
     let token = Uuid::new_v4();
     output.pending = Some(Candidate {
-        ready: !matches!(&item.content, Content::Video { .. }),
         item,
         token,
         failed: false,
@@ -710,12 +814,22 @@ pub async fn take(
     window: WebviewWindow,
     app: AppHandle,
     state: Shared<'_>,
+    store: State<'_, Store>,
     token: Uuid,
     index: usize,
 ) -> Outcome<u64> {
     operator(&window)?;
     let mut session = state.lock().map_err(describe)?;
     check(&app, &mut session);
+    let database = store.database.lock().map_err(describe)?;
+    if let Some(candidate) = session
+        .output
+        .as_ref()
+        .and_then(|out| out.pending.as_ref())
+        .filter(|candidate| candidate.token == token)
+    {
+        crate::packs::check_take(&database, &candidate.item)?;
+    }
     session.commit_take(token, index)?;
     Ok(session.revision)
 }
@@ -733,7 +847,7 @@ pub async fn action(
     let shared = session
         .output
         .as_ref()
-        .is_some_and(|out| out.mode == Mode::Shared && out.label == window.label());
+        .is_some_and(|out| out.mode == Mode::Shared && out.projectors[0].label == window.label());
     if !operator && !shared {
         return Err("Output controls unavailable.".into());
     }
@@ -741,7 +855,7 @@ pub async fn action(
         retire(
             &app,
             &mut session,
-            "Output closed. Confirm a display to project.",
+            "Output closed. Confirm output to project.",
         );
         return Ok(());
     }
@@ -763,8 +877,8 @@ pub async fn action(
     let output = session
         .output
         .as_mut()
-        .filter(|out| out.ready)
-        .ok_or("Confirm a ready display first.")?;
+        .filter(|out| out.ready())
+        .ok_or("Confirm projection output first.")?;
     match intent {
         Intent::Take | Intent::NextItem | Intent::PreviousItem if shared => {
             session.shared_intent = Some(intent);
@@ -796,14 +910,17 @@ mod tests {
         };
         Session {
             output: Some(Output {
-                label: "projector-1".into(),
                 topology: vec![display.clone()],
-                display,
+                projectors: vec![Projector {
+                    label: "projector-1".into(),
+                    display,
+                    ready: true,
+                    seen: 0,
+                    prepared: None,
+                }],
                 mode: Mode::Extended,
-                ready: true,
                 suspended: false,
                 opening: Instant::now(),
-                seen: 0,
                 video_stopped_at: 0,
                 live: None,
                 pending: None,
@@ -823,21 +940,30 @@ mod tests {
         }
     }
 
-    fn stage(session: &mut Session, item: Item, ready: bool) -> Uuid {
+    fn stage(session: &mut Session, item: Item) -> Uuid {
         let token = Uuid::new_v4();
         session.output.as_mut().unwrap().pending = Some(Candidate {
             item,
             token,
-            ready,
             failed: false,
         });
         token
     }
 
     #[test]
+    fn update_requires_closed_output_even_when_black() {
+        let mut session = session();
+        session.output.as_mut().unwrap().black = true;
+        assert!(session.allow_update().is_err());
+        session.output = None;
+        assert!(session.allow_update().is_ok());
+    }
+
+    #[test]
     fn navigation_and_mask_preserve_transport_and_clamp() {
         let mut session = session();
         let item = Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Hymn".into(),
             content: Content::Slides {
@@ -853,7 +979,7 @@ mod tests {
                 audio: Some(asset(Kind::Mp3)),
             },
         };
-        let token = stage(&mut session, item.clone(), true);
+        let token = stage(&mut session, item.clone());
         session.commit_take(token, 0).unwrap();
         let output = session.output.as_mut().unwrap();
         output.apply(Intent::Previous);
@@ -868,7 +994,7 @@ mod tests {
         assert_eq!(session.audio.as_ref().unwrap().token, token);
 
         output.live = None;
-        let recovery = stage(&mut session, item, true);
+        let recovery = stage(&mut session, item);
         session.commit_take(recovery, 0).unwrap();
         assert_eq!(session.audio.unwrap().token, token);
     }
@@ -890,6 +1016,7 @@ mod tests {
         }))
         .unwrap();
         let item = Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Imported PowerPoint".into(),
             content: Content::Slides {
@@ -910,7 +1037,7 @@ mod tests {
                 audio: Some(asset(Kind::Mp3)),
             },
         };
-        let token = stage(&mut session, item, true);
+        let token = stage(&mut session, item);
         assert!(session.commit_take(token, 2).is_err());
         session.commit_take(token, 1).unwrap();
         assert!(session.allows_media("projector-1", last.group, last.id));
@@ -937,50 +1064,71 @@ mod tests {
     }
 
     #[test]
-    fn video_requires_current_candidate_and_stops_audio_on_commit() {
+    fn video_requires_every_projector_and_stops_audio_on_commit() {
         let mut session = session();
         let music = Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Music".into(),
             content: Content::Audio {
                 audio: asset(Kind::Mp3),
             },
         };
-        let music_token = stage(&mut session, music.clone(), true);
+        let music_token = stage(&mut session, music.clone());
+        let output = session.output.as_mut().unwrap();
+        output.projectors.push(Projector {
+            label: "projector-2".into(),
+            display: Display {
+                x: 2020,
+                ..output.projectors[0].display.clone()
+            },
+            ready: false,
+            seen: 0,
+            prepared: None,
+        });
+        assert!(session.commit_take(music_token, 0).is_err());
+        session.output.as_mut().unwrap().projectors[1].ready = true;
         session.commit_take(music_token, 0).unwrap();
 
         let video = asset(Kind::Mp4);
-        let token = stage(
-            &mut session,
-            Item {
-                id: Uuid::new_v4(),
-                title: "Video".into(),
-                content: Content::Video {
-                    video: video.clone(),
-                },
+        let item = Item {
+            song: None,
+            id: Uuid::new_v4(),
+            title: "Video".into(),
+            content: Content::Video {
+                video: video.clone(),
             },
-            false,
-        );
+        };
+        let token = stage(&mut session, item.clone());
         assert!(session.allows_media("projector-1", video.group, video.id));
+        assert!(session.allows_media("projector-2", video.group, video.id));
         assert!(!session.allows_media("projector-0", video.group, video.id));
         assert!(session.commit_take(token, 0).is_err());
         assert_eq!(session.audio.as_ref().unwrap().token, music_token);
-        session
-            .output
-            .as_mut()
-            .unwrap()
-            .pending
-            .as_mut()
-            .unwrap()
-            .ready = true;
-        assert!(session.commit_take(music_token, 0).is_err());
-        session.commit_take(token, 0).unwrap();
+        session.output.as_mut().unwrap().projectors[0].prepared = Some(token);
+        session.output.as_mut().unwrap().projectors[1].prepared = Some(music_token);
+        assert!(session.commit_take(token, 0).is_err());
+        let output = session.output.as_mut().unwrap();
+        output.projectors[1].prepared = Some(token);
+        output.pending.as_mut().unwrap().failed = true;
+        assert!(session.commit_take(token, 0).is_err());
+        assert_eq!(session.audio.as_ref().unwrap().token, music_token);
+        let retry = stage(&mut session, item);
+        assert!(session.commit_take(retry, 0).is_err());
+        for projector in &mut session.output.as_mut().unwrap().projectors {
+            projector.prepared = Some(retry);
+        }
+        assert!(session.commit_take(token, 0).is_err());
+        session.commit_take(retry, 0).unwrap();
         assert!(session.audio.is_none());
 
-        let recovery = stage(&mut session, music, true);
+        let recovery = stage(&mut session, music);
         session.commit_take(recovery, 0).unwrap();
-        let output = session.output.unwrap();
+        let output = session.output.as_mut().unwrap();
         assert_eq!(output.video_stopped_at, session.revision);
-        assert!(output.seen < output.video_stopped_at);
+        output.projectors[0].seen = session.revision;
+        assert!(!output.audio_allowed());
+        output.projectors[1].seen = session.revision;
+        assert!(output.audio_allowed());
     }
 }

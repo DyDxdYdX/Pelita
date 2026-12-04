@@ -28,6 +28,10 @@ Close the milestone after the packaged two-hour offline rehearsal and volunteer 
 3. With accompaniment playing, Take the valid MP4 and verify the audible switch. Exercise unplug and reconnect, verify black recovery and Take again. For shared presentation, select the starting item and use **Single / mirrored**. Press Enter to Take, arrow keys to advance slides, Page Up or Page Down to Take adjacent items, and Esc to exit. Rehearse with the audience screen visible to an observer.
 4. Duplicate the service, reorder the copy and restart offline. In a scratch profile, remove one managed file. Verify that preflight lists the file and that Relink and Skip recover the service. Reopen with the network disabled and run the full two-hour rehearsal.
 
+## Projector pilot status
+
+The Phase 1 projector pilot is **open**. The packaged two-hour volunteer rehearsal is outstanding. Use the pilot steps above and record the displays, audio continuity, keyboard and recovery results here before closing the milestone.
+
 ## Current evidence and limits
 
 - A local arm64 macOS debug bundle was built using the locked dependency graph and verified with an ad hoc signature. On macOS 27.0.1 (26A434), the packaged app confirmed the 1920×1200 extended display beside the built-in Retina display. The audience window opened black and showed only the taken slide. The MP3 clock continued through Next, Black and Restore. The MP4 became live and the MP3 transport cleared. This was a functional check without loopback audio measurement.

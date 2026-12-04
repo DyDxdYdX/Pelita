@@ -30,11 +30,12 @@ function release(player: Player | null) {
   player.node.remove();
 }
 
-function load(video: Video): Player {
+function load(video: Video, muted: boolean): Player {
   const node = document.createElement('video');
   const player = { token: video.token, node, ready: false, failed: false };
   node.className = 'frame-image';
   node.hidden = true;
+  node.muted = muted;
   node.playsInline = true;
   node.preload = 'auto';
   node.addEventListener('loadeddata', () => {
@@ -54,7 +55,7 @@ function render(frame: Frame) {
     release(live);
     live = null;
     if (frame.video) {
-      live = candidate?.token === frame.video.token ? candidate : load(frame.video);
+      live = candidate?.token === frame.video.token ? candidate : load(frame.video, frame.muted);
       if (live === candidate) candidate = null;
       live.node.hidden = false;
       const player = live;
@@ -63,7 +64,7 @@ function render(frame: Frame) {
   }
   if (frame.candidate?.token !== candidate?.token) {
     release(candidate);
-    candidate = frame.candidate ? load(frame.candidate) : null;
+    candidate = frame.candidate ? load(frame.candidate, frame.muted) : null;
   }
   const key = JSON.stringify(frame.slide);
   if (key !== slideKey) {

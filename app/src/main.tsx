@@ -9,17 +9,20 @@ import {
   preparePresentation, PresentationSettings, providerLabel, RegeneratePresentation, type Progress,
 } from './presentations';
 import {
-  accompaniment, assetUrl, channel, delay, describe, invoke, newId, type Asset, type Content, type DisplayList,
-  type Intent, type Item, type Kind, type Library, type Missing, type Playlist, type Provider, type SharedIntent, type Slide, type Status,
+  acceptKind, accompaniment, assetUrl, channel, delay, describe, invoke, newId, replaceAsset, textSlides, type Asset, type Content, type DisplayList,
+  type Intent, type Item, type Library, type Missing, type Playlist, type Preflight, type Provider, type SharedIntent, type Slide, type Status,
 } from './model';
 import './projection.css';
 import './style.css';
+import { SongLibrary, songItem } from './song-library';
+import { SongbookPacks } from './songbook-packs';
+import { UpdatesDialog, useUpdates } from './updates';
 
 const emptyStatus: Status = {
   revision: 0, message: '', ready: false, opening: false, active: false, shared: false, shared_intent: null,
   black: true, live: null, audio: null, audio_allowed: true, candidate: null,
 };
-const noDisplays: DisplayList = { displays: [], operator: null, preferred: null };
+const noDisplays: DisplayList = { displays: [], operator: null, extended: [], preferred: [] };
 const noSlides: Slide[] = [];
 const sameDisplay = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -42,23 +45,12 @@ function importedItems(assets: Asset[]): Item[] {
   return items;
 }
 
-function replaceAsset(content: Content, target: string, asset: Asset): Content {
-  if (content.kind === 'video') return { ...content, video: asset };
-  if (content.kind === 'audio') return { ...content, audio: asset };
-  return {
-    ...content,
-    audio: content.audio?.id === target ? asset : content.audio,
-    slides: content.slides.map(slide => slide.kind === 'image' && slide.asset.id === target ? { ...slide, asset } : slide),
-  };
-}
-
 function App() {
   const [library, setLibrary] = useState<Library | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [status, setStatus] = useState(emptyStatus);
-  const [screens, setScreens] = useState(noDisplays);
-  const [displayIndex, setDisplayIndex] = useState<number | null>(null);
+  const [{ screens, indices: displayIndices }, setDisplaySetup] = useState({ screens: noDisplays, indices: [] as number[] });
   const [normalBusy, setBusy] = useState('');
   const [presentationProgress, setPresentationProgress] = useState<Progress | null>(null);
   const [failedPresentations, setFailedPresentations] = useState<{ source: Selection; message: string }[]>([]);
@@ -66,15 +58,18 @@ function App() {
   const busy = presentationProgress?.message || normalBusy;
   const [notice, setNotice] = useState('');
   const [problem, setProblem] = useState('');
-  const [missing, setMissing] = useState<Missing[] | null>(null);
+  const [checks, setChecks] = useState<Preflight | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [playlistEditor, setPlaylistEditor] = useState<PlaylistEditor | null>(null);
-  const [dialog, setDialog] = useState<'projector' | 'shared' | 'shortcuts' | 'remove' | 'settings' | null>(null);
+  const [dialog, setDialog] = useState<'projector' | 'shared' | 'shortcuts' | 'remove' | 'settings' | 'updates' | null>(null);
+  const [songTarget, setSongTarget] = useState<{ item?: Item; replace?: boolean } | null>(null);
+  const [packTarget, setPackTarget] = useState<string | true | null>(null);
   const [panel, setPanel] = useState<'service' | 'audio'>('service');
   const [selectedTrack, setSelectedTrack] = useState<string | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Item | null>(null);
   const [takenDeck, setTakenDeck] = useState<{ token: string; slides: Slide[] } | null>(null);
   const audio = useAudio(library, status);
+  const updates = useUpdates();
   const previewVideo = useRef<HTMLVideoElement>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const latestStatus = useRef(emptyStatus);
@@ -99,11 +94,13 @@ function App() {
   const testing = audio.source?.kind === 'test';
   const previewAudio = accompaniment(item);
   const presentation = item?.content.kind === 'slides' ? item.content.presentation : undefined;
-  const hasModal = Boolean(editor || playlistEditor || dialog || regenerateTarget);
+  const hasModal = Boolean(editor || playlistEditor || dialog || regenerateTarget || songTarget || packTarget);
 
+  const issueCount = (checks?.missing.length ?? 0) + (checks?.packs.length ?? 0);
+  const blockedItems = new Set(checks && [...checks.missing, ...checks.packs].map(issue => issue.item));
   useEffect(() => {
-    if (missing?.length) issuesPanel.current?.scrollIntoView({ block: 'nearest' });
-  }, [missing]);
+    if (issueCount) issuesPanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [checks, issueCount]);
 
   function clearFeedback() {
     setProblem('');
@@ -128,17 +125,15 @@ function App() {
 
   async function refreshDisplays() {
     const next = await invoke<DisplayList>('displays');
-    setDisplayIndex(previous => {
-      const old = previous === null ? null : screens.displays[previous];
-      const index = old ? next.displays.findIndex(candidate => sameDisplay(candidate, old)) : -1;
-      if (index >= 0 && !sameDisplay(next.displays[index], next.operator)) return index;
-      return next.preferred !== null && !sameDisplay(next.displays[next.preferred], next.operator) ? next.preferred : null;
+    setDisplaySetup(previous => {
+      const kept = next.extended.filter(index => previous.indices.some(old => sameDisplay(next.displays[index], previous.screens.displays[old])));
+      return { screens: next, indices: kept.length ? kept : next.preferred };
     });
-    setScreens(next);
   }
 
   function receiveStatus(next: Status) {
     if (JSON.stringify(latestStatus.current) !== JSON.stringify(next)) setStatus(next);
+    if (next.active && !latestStatus.current.active) setDialog(current => current === 'updates' ? null : current);
     latestStatus.current = next;
     if (next.shared_intent) takeShortcut.current(next.shared_intent);
   }
@@ -179,7 +174,7 @@ function App() {
   async function save(next: Library, nextSelection?: string | null) {
     const saved = await invoke<Library>('save_library', { next });
     setLibrary(saved);
-    setMissing(null);
+    setChecks(null);
     if (nextSelection !== undefined) choose(nextSelection);
     return saved;
   }
@@ -227,7 +222,7 @@ function App() {
           setNotice('Accompaniment attached.');
         } else if (chosenItem && intent.type === 'relink') {
           await updateItem({ ...chosenItem, content: replaceAsset(chosenItem.content, intent.target.asset.id, assets[0]) });
-          setMissing(await invoke<Missing[]>('preflight', { playlist: playlist.id }));
+          setChecks(await invoke<Preflight>('preflight', { playlist: playlist.id }));
           setNotice('Asset relinked.');
         }
       } finally {
@@ -333,16 +328,11 @@ function App() {
     if (!editor || !playlist) return;
     const current = playlist.items.find(candidate => candidate.id === editor.id);
     const title = editor.title.trim();
-    const blocks = editor.text.split(/^\s*---\s*$/m).map(text => text.trim()).filter(Boolean);
-    if (editor.textDeck && (!blocks.length || blocks.length > 100 || blocks.some(text => [...text].length > 360))) {
-      setProblem('Enter 1–100 text slides with up to 360 characters per slide.');
-      return;
-    }
-    const content: Content = editor.textDeck
-      ? { kind: 'slides', slides: blocks.map(text => ({ kind: 'text', text })), audio: current ? accompaniment(current) ?? null : null }
-      : current!.content;
-    const updated = { id: current?.id ?? newId(), title, content };
     void run('Saving item…', async () => {
+      const content: Content = editor.textDeck
+        ? { kind: 'slides', slides: textSlides(editor.text), audio: current ? accompaniment(current) ?? null : null }
+        : current!.content;
+      const updated = { ...current, id: current?.id ?? newId(), title, content };
       if (current) await updateItem(updated);
       else await save(withItems([...playlist.items, updated]), updated.id);
       setEditor(null);
@@ -396,24 +386,23 @@ function App() {
   function preflight() {
     if (!playlist) return;
     void run('Checking service…', async () => {
-      const issues = await invoke<Missing[]>('preflight', { playlist: playlist.id });
-      setMissing(issues);
-      if (!issues.length) setNotice('Preflight passed. All service files are available.');
+      const issues = await invoke<Preflight>('preflight', { playlist: playlist.id });
+      setChecks(issues);
+      if (!issues.missing.length && !issues.packs.length) setNotice('Preflight passed. All service items are available.');
     });
   }
 
   function skip(id: string) {
     if (!playlist) return;
     const index = playlist.items.findIndex(candidate => candidate.id === id);
-    const blocked = new Set(missing?.map(issue => issue.item) ?? []);
-    const next = playlist.items.slice(index + 1).find(candidate => !blocked.has(candidate.id));
+    const next = playlist.items.slice(index + 1).find(candidate => !blockedItems.has(candidate.id));
     choose(next?.id ?? null);
     setNotice(next ? `Selected ${next.title}.` : 'No later item is available.');
   }
 
   function confirm(mode: 'extended' | 'shared') {
     setDialog(null);
-    void run('Opening output…', () => invoke('confirm', { topology: screens.displays, index: displayIndex, mode }));
+    void run('Opening output…', () => invoke('confirm', { topology: screens.displays, indices: displayIndices, mode }));
   }
 
   function act(intent: Intent) {
@@ -437,7 +426,7 @@ function App() {
           const deadline = performance.now() + 10000;
           for (;;) {
             const candidate = latestStatus.current.candidate;
-            if (candidate?.[0] === token && candidate[2]) throw new Error('The projector could not decode this video.');
+            if (candidate?.[0] === token && candidate[2]) throw new Error('A projector could not decode this video.');
             if (candidate?.[0] === token && candidate[1]) break;
             if (!latestStatus.current.ready || performance.now() > deadline) throw new Error('The projector could not prepare this video. Check the display and file.');
             await delay(120);
@@ -499,6 +488,14 @@ function App() {
   const readyState = status.opening ? 'Connecting' : !status.ready ? 'Standby'
     : !status.live ? 'Ready' : status.black ? 'Black' : 'Live';
 
+  function updateBlocked() {
+    if (latestStatus.current.active) return 'Close projection output before installing the update.';
+    if (operation.current || presentationAbort.current || editor || playlistEditor || regenerateTarget || songTarget || packTarget) {
+      return 'Finish saving or importing your work before installing the update.';
+    }
+    return '';
+  }
+
   return <div className="workspace">
     <header className="topbar">
       <div className="brand"><span className="brand-mark"><img src="/brand/pelita-symbol.png" alt="" /></span><span>Pelita</span></div>
@@ -507,13 +504,22 @@ function App() {
         <button onClick={() => { if (!busy) clearFeedback(); setDialog('projector'); }}><Icon name="monitor" />Projector</button>
         <IconButton icon="settings" label="Presentation conversion settings" disabled={!!busy} onClick={() => setDialog('settings')} />
         <IconButton icon="keyboard" label="Keyboard shortcuts" onClick={() => setDialog('shortcuts')} />
+        <button onClick={() => {
+          if (latestStatus.current.active) {
+            clearFeedback();
+            setNotice('Close projection output to check for or install updates.');
+          } else setDialog('updates');
+        }}>{updates.notify && !status.active ? 'Update available' : 'About'}</button>
       </div>
     </header>
 
     <main className="workspace-body">
       <div className="service-header">
         <h1 title={playlist?.title}>{playlist?.title ?? 'Pelita'}</h1>
-        <button disabled={!playlist || !!busy} onClick={preflight}><Icon name="check" />Run preflight</button>
+        <div className="utility-actions">
+          <button disabled={!playlist || !!busy} onClick={() => setSongTarget({})}><Icon name="music" />Song library</button>
+          <button disabled={!playlist || !!busy} onClick={preflight}><Icon name="check" />Run preflight</button>
+        </div>
       </div>
 
       <div className="workspace-grid">
@@ -544,7 +550,7 @@ function App() {
                   <span className="item-icon"><Icon name={contentIcon(entry.content)} /></span>
                   <span className="queue-label"><strong>{entry.title}</strong><small>{contentDetail(entry.content)}</small></span>
                   {status.live?.id === entry.id && <span className="queue-live" aria-label="On output"><Icon name="monitor" size={14} /></span>}
-                  {missing?.some(issue => issue.item === entry.id) && <span className="warning-icon" aria-label="Missing asset"><Icon name="warning" size={15} /></span>}
+                  {blockedItems.has(entry.id) && <span className="warning-icon" aria-label="Preflight issue"><Icon name="warning" size={15} /></span>}
                 </button>
               </li>)}
             </ol>
@@ -561,6 +567,9 @@ function App() {
               <IconButton icon="pencil" label="Edit item" disabled={!item || !!busy} onClick={() => { clearFeedback(); editItem(); }} />
               <IconButton icon="trash" label="Remove item" disabled={!item || !!busy} onClick={() => { if (item) askRemove(item); }} />
             </div>
+            {item?.song && <div className="item-actions">
+              <button disabled={!!busy} onClick={() => setSongTarget({ item })}>Song variants</button>
+            </div>}
             {(item?.content.kind === 'slides' || previewAudio) && <div className="item-actions accompaniment-tools">
               {item?.content.kind === 'slides' && <button disabled={!!busy} onClick={() => openFiles({ type: 'attach', item: item.id })}>{previewAudio ? 'Replace MP3' : 'Attach MP3'}</button>}
               {item?.content.kind === 'slides' && previewAudio && <IconButton icon="x" label="Remove accompaniment" disabled={!!busy} onClick={() => {
@@ -580,7 +589,7 @@ function App() {
                     aria-pressed={entry.id === track?.id} aria-current={current ? 'true' : undefined} onClick={() => setSelectedTrack(entry.id)}>
                     <span className="queue-index">{index + 1}</span>
                     <span className="queue-label"><strong title={entry.title}>{entry.title}</strong><small>{current ? audio.playing ? 'Playing' : 'Current track' : entry.content.audio.name}</small></span>
-                    {missing?.some(issue => issue.item === entry.id) && <span className="warning-icon" aria-label="Missing asset"><Icon name="warning" size={15} /></span>}
+                    {blockedItems.has(entry.id) && <span className="warning-icon" aria-label="Preflight issue"><Icon name="warning" size={15} /></span>}
                   </button>
                 </li>;
               })}
@@ -675,9 +684,17 @@ function App() {
               <button disabled={!!busy} onClick={() => importPresentations(failedPresentations.map(({ source }) => source))}>Retry failed files</button>
             </details>}
 
-            {!!missing?.length && <section ref={issuesPanel} className="panel issues" aria-label="Preflight issues">
-              <div className="panel-heading"><h2><Icon name="warning" />Missing assets</h2><span className="count">{missing.length}</span></div>
-              <ul>{missing.map(issue => <li key={`${issue.item}-${issue.asset.id}`}>
+            {!!issueCount && <section ref={issuesPanel} className="panel issues" aria-label="Preflight issues">
+              <div className="panel-heading"><h2><Icon name="warning" />Preflight issues</h2><span className="count">{issueCount}</span></div>
+              <ul>{checks?.packs.map(issue => {
+                const target = playlist?.items.find(candidate => candidate.id === issue.item);
+                return <li className="pack-issue" key={`${issue.item}-pack`}>
+                  <div><strong>{target?.title}</strong><small>{issue.reason} · {issue.pack}</small></div>
+                  <button disabled={!!busy} onClick={() => setPackTarget(issue.pack)}>Manage pack</button>
+                  <button disabled={!!busy || !target} onClick={() => setSongTarget({ item: target, replace: true })}>Choose replacement</button>
+                  <button disabled={!!busy} onClick={() => skip(issue.item)}>Skip</button>
+                </li>;
+              })}{checks?.missing.map(issue => <li key={`${issue.item}-${issue.asset.id}`}>
                 <div><strong>{playlist?.items.find(candidate => candidate.id === issue.item)?.title}</strong><small>{issue.asset.name}</small></div>
                 <button disabled={!!busy} onClick={() => {
                   const target = playlist?.items.find(entry => entry.id === issue.item);
@@ -709,6 +726,25 @@ function App() {
     </footer>
 
     <input ref={fileInput} type="file" hidden onChange={filesChosen} />
+    {songTarget && playlist && !packTarget && <SongLibrary
+      target={songTarget.replace ? undefined : songTarget.item?.song} replacing={!!songTarget.item}
+      audioFree={!status.active && !audio.source} close={() => setSongTarget(null)}
+      managePacks={() => setPackTarget(true)}
+      useVariant={async (song, variant, pack) => {
+        const entry = songItem(song, variant, pack, songTarget.item);
+        if (songTarget.item) {
+          await updateItem(entry);
+        } else {
+          await save(withItems([...playlist.items, entry]), entry.id);
+          setPanel('service');
+        }
+      }} />}
+    {packTarget && <SongbookPacks target={typeof packTarget === 'string' ? packTarget : undefined}
+      close={changed => {
+        setPackTarget(null);
+        if (changed && checks) preflight();
+      }} />}
+    {dialog === 'updates' && !status.active && <UpdatesDialog updates={updates} blocked={updateBlocked} close={() => setDialog(null)} />}
     {editor && <Dialog title={editor.id ? 'Edit playlist item' : 'Add text slides'} close={() => { if (!busy) { setEditor(null); clearFeedback(); } }}
       onSubmit={saveItem} submitLabel={editor.id ? 'Save item' : 'Add slides'} disabled={!!busy || !editor.title.trim()}>
       <label>Item title<input required maxLength={160} value={editor.title} onChange={event => setEditor({ ...editor, title: event.target.value })} /></label>
@@ -729,18 +765,23 @@ function App() {
       close={() => setRegenerateTarget(null)} regenerate={regeneratePresentation} />}
 
     {dialog === 'projector' && <Dialog title="Projector" close={() => setDialog(null)}>
-      <label className="visually-hidden" htmlFor="display">Extended display</label>
-      <select id="display" value={displayIndex ?? ''} disabled={!!busy || status.active} onChange={event => setDisplayIndex(event.target.value === '' ? null : Number(event.target.value))}>
-        <option value="">{screens.displays.some(candidate => !sameDisplay(candidate, screens.operator)) ? 'Choose a display' : 'No extended display detected'}</option>
-        {screens.displays.map((candidate, index) => <option key={index} value={index} disabled={sameDisplay(candidate, screens.operator)}>
-          {candidate.name || `Display ${index + 1}`} · {candidate.width} × {candidate.height}{sameDisplay(candidate, screens.operator) ? ' · Operator' : ''}
-        </option>)}
-      </select>
+      <fieldset className="projector-displays" disabled={!!busy || status.active}>
+        <legend>Audience displays</legend>
+        {!screens.extended.length && <p>No extended display detected</p>}
+        {screens.displays.map((display, index) => <label key={index}>
+          <input type="checkbox" checked={displayIndices.includes(index)} disabled={!screens.extended.includes(index)}
+            onChange={event => {
+              const checked = event.target.checked;
+              setDisplaySetup(current => ({ ...current, indices: checked ? [...current.indices, index] : current.indices.filter(selected => selected !== index) }));
+            }} />
+          <span>Display {index + 1}{display.name && ` · ${display.name}`} · {display.width} × {display.height}{sameDisplay(display, screens.operator) ? ' · Operator' : ''}</span>
+        </label>)}
+      </fieldset>
       <div className="utility-actions">
         <button disabled={!!busy} onClick={() => void run('Refreshing displays…', refreshDisplays)}><Icon name="repeat" />Refresh displays</button>
         {status.active
           ? <button onClick={() => { act('close'); setDialog(null); }}><Icon name="x" />Close output</button>
-          : <><button disabled={displayIndex === null || !!busy} onClick={() => confirm('extended')}>Confirm display</button>
+          : <><button disabled={!displayIndices.length || !!busy} onClick={() => confirm('extended')}>Confirm output</button>
             <button disabled={!screens.operator || !!busy} onClick={() => setDialog('shared')}>Single / mirrored</button></>}
       </div>
       {problem && <p className="problem" role="alert">{problem}</p>}
@@ -771,10 +812,6 @@ function App() {
       {problem && <p role="alert" className="problem">{problem}</p>}
     </Dialog>}
   </div>;
-}
-
-function acceptKind(kind: Kind) {
-  return kind === 'jpeg' || kind === 'png' ? '.png,.jpg,.jpeg' : `.${kind}`;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

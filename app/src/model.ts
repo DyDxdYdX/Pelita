@@ -17,13 +17,16 @@ export type Content =
   | { kind: 'audio'; audio: Asset }
   | { kind: 'video'; video: Asset };
 
-export interface Item { id: string; title: string; content: Content }
+export interface SongLink { song: string; variant: string; pack?: string }
+export interface Item { id: string; title: string; content: Content; song?: SongLink }
 export interface Playlist { id: string; title: string; items: Item[] }
 export interface Library { schema: number; revision: number; playlists: Playlist[]; selected: string }
 export interface Missing { item: string; asset: Asset }
+export interface PackIssue { item: string; pack: string; reason: string }
+export interface Preflight { missing: Missing[]; packs: PackIssue[] }
 
 export interface Display { name: string; x: number; y: number; width: number; height: number; scale: number }
-export interface DisplayList { displays: Display[]; operator: Display | null; preferred: number | null }
+export interface DisplayList { displays: Display[]; operator: Display | null; extended: number[]; preferred: number[] }
 
 export interface Video { asset: Asset; token: string }
 export interface Frame {
@@ -33,6 +36,7 @@ export interface Frame {
   video: Video | null;
   candidate: Video | null;
   shared: boolean;
+  muted: boolean;
 }
 export interface Live {
   id: string;
@@ -120,4 +124,26 @@ export function newId() {
   bytes[8] = (bytes[8] & 0x3f) | 0x80;
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+export function replaceAsset(content: Content, target: string, asset: Asset): Content {
+  if (content.kind === 'video') return { ...content, video: asset };
+  if (content.kind === 'audio') return { ...content, audio: asset };
+  return {
+    ...content,
+    audio: content.audio?.id === target ? asset : content.audio,
+    slides: content.slides.map(slide => slide.kind === 'image' && slide.asset.id === target ? { ...slide, asset } : slide),
+  };
+}
+
+export function acceptKind(kind: Kind) {
+  return kind === 'jpeg' || kind === 'png' ? '.png,.jpg,.jpeg' : `.${kind}`;
+}
+
+export function textSlides(text: string): Slide[] {
+  const blocks = text.split(/^\s*---\s*$/m).map(block => block.trim()).filter(Boolean);
+  if (!blocks.length || blocks.length > 100 || blocks.some(block => [...block].length > 360)) {
+    throw new Error('Enter 1–100 text slides with up to 360 characters per slide.');
+  }
+  return blocks.map(block => ({ kind: 'text', text: block }));
 }

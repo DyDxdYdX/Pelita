@@ -1,6 +1,6 @@
 {
   "productName": "Pelita",
-  "version": "0.1.0-alpha.4",
+  "version": "0.1.0-alpha.5",
   "identifier": "org.pelita.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,6 +23,12 @@
     ],
     "security": {
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; worker-src 'self' blob:; img-src 'self' blob: data: pelita: http://pelita.localhost; media-src 'self' blob: pelita: http://pelita.localhost; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true
     }
   },
   "bundle": {

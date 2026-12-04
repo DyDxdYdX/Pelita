@@ -1,4 +1,5 @@
-use crate::{describe, operator, presentation, Outcome};
+use crate::{catalog, describe, operator, packs, presentation, Outcome};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -106,6 +107,8 @@ pub struct Item {
     pub id: Uuid,
     pub title: String,
     pub content: Content,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song: Option<catalog::SongLink>,
 }
 
 impl Item {
@@ -131,7 +134,7 @@ impl Item {
         }
     }
 
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         let content_valid = match &self.content {
             Content::Slides {
                 slides,
@@ -188,7 +191,7 @@ pub struct Library {
     selected: Uuid,
 }
 
-fn valid_label(value: &str, max: usize) -> bool {
+pub fn valid_label(value: &str, max: usize) -> bool {
     !value.trim().is_empty() && value.chars().count() <= max
 }
 
@@ -231,10 +234,33 @@ impl Library {
         Ok(())
     }
 
-    pub fn item(&self, id: Uuid) -> Outcome<Item> {
+    pub fn items(&self) -> impl Iterator<Item = &Item> {
+        self.playlists.iter().flat_map(|playlist| &playlist.items)
+    }
+
+    pub fn pack_impact(&self, id: &str) -> Vec<packs::Impact> {
         self.playlists
             .iter()
-            .flat_map(|playlist| &playlist.items)
+            .filter_map(|service| {
+                let items: Vec<_> = service
+                    .items
+                    .iter()
+                    .filter(|item| {
+                        item.song.as_ref().and_then(|link| link.pack.as_deref()) == Some(id)
+                    })
+                    .map(|item| item.title.clone())
+                    .collect();
+                (!items.is_empty()).then(|| packs::Impact {
+                    service: service.id,
+                    title: service.title.clone(),
+                    items,
+                })
+            })
+            .collect()
+    }
+
+    pub fn item(&self, id: Uuid) -> Outcome<Item> {
+        self.items()
             .find(|item| item.id == id)
             .cloned()
             .ok_or_else(|| "The playlist item no longer exists.".into())
@@ -244,8 +270,10 @@ impl Library {
 pub struct Store {
     pub root: PathBuf,
     pub library: Mutex<Library>,
+    pub database: Mutex<Connection>,
     upload: Mutex<Option<Upload>>,
-    _lock: File,
+    profile_lock: File,
+    writes: tokio::sync::RwLock<()>,
 }
 
 impl Store {
@@ -260,12 +288,8 @@ impl Store {
             .open(root.join("profile.lock"))
             .map_err(describe)?;
         lock.try_lock().map_err(|error| format!("Could not lock the Pelita profile. Close the other instance or check the data directory. {error}"))?;
-        let library = match fs::read(root.join("services.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(describe)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::empty(),
-            Err(error) => return Err(describe(error)),
-        };
-        library.validate()?;
+        let (database, library) = open_database(&root)?;
+        packs::cleanup(&root, &database, &library)?;
         let staging = root.join("staging");
         // A cancelled Office call may still hold an old staged copy open on Windows.
         if staging.exists() {
@@ -277,24 +301,52 @@ impl Store {
         Ok(Self {
             root,
             library: Mutex::new(library),
+            database: Mutex::new(database),
             upload: Mutex::new(None),
-            _lock: lock,
+            profile_lock: lock,
+            writes: Default::default(),
         })
     }
 
-    fn save(&self, mut next: Library) -> Outcome<Library> {
+    pub fn allow_write(&self) -> Outcome<tokio::sync::RwLockReadGuard<'_, ()>> {
+        self.writes
+            .try_read()
+            .map_err(|_| "Pelita is installing an update.".into())
+    }
+
+    pub fn lock_for_update(&self) -> Outcome<tokio::sync::RwLockWriteGuard<'_, ()>> {
+        let guard = self
+            .writes
+            .try_write()
+            .map_err(|_| "Finish saving or importing your work before installing the update.")?;
+        if self.upload.lock().map_err(describe)?.is_some() {
+            return Err("Finish or cancel the media import before installing the update.".into());
+        }
+        Ok(guard)
+    }
+
+    pub fn unlock_for_restart(&self) -> Outcome<()> {
+        self.profile_lock.unlock().map_err(describe)
+    }
+
+    pub fn installing_update(&self) -> bool {
+        self.writes.try_read().is_err()
+    }
+
+    pub(crate) fn save(&self, mut next: Library) -> Outcome<Library> {
         next.validate()?;
         let mut current = self.library.lock().map_err(describe)?;
         if next.revision != current.revision {
             return Err("Service data changed. Reopen the service and try again.".into());
         }
-        let existing: HashSet<_> = current
-            .playlists
-            .iter()
-            .flat_map(|playlist| &playlist.items)
-            .flat_map(Item::assets)
+        let existing: HashSet<_> = current.items().flat_map(Item::assets).collect();
+        let existing_links: HashSet<_> = current
+            .items()
+            .filter_map(|item| item.song.as_ref())
             .collect();
-        for item in next.playlists.iter().flat_map(|playlist| &playlist.items) {
+        let mut links = HashSet::new();
+        for item in next.items() {
+            links.extend(item.song.as_ref());
             for asset in item.assets() {
                 if !existing.contains(asset) {
                     self.asset(asset)
@@ -302,17 +354,26 @@ impl Store {
                 }
             }
         }
-        next.revision += 1;
-        let temporary = self.root.join("services.tmp");
-        let mut file = File::create(&temporary).map_err(describe)?;
-        serde_json::to_writer(&mut file, &next).map_err(describe)?;
-        file.sync_all().map_err(describe)?;
-        drop(file);
-        fs::rename(temporary, self.root.join("services.json")).map_err(describe)?;
-        #[cfg(unix)]
-        if let Ok(directory) = File::open(&self.root) {
-            let _ = directory.sync_all();
+        let database = self.database.lock().map_err(describe)?;
+        for link in links {
+            if !existing_links.contains(link)
+                && (!catalog::contains_variant(&database, link)?
+                    || packs::song_owner(&database, &link.song.to_string())? != link.pack
+                    || packs::link_problem(&database, link)?.is_some())
+            {
+                return Err(
+                    "The song variant is unavailable. Choose another variant or restore its pack."
+                        .into(),
+                );
+            }
         }
+        next.revision += 1;
+        database
+            .execute(
+                "UPDATE service_store SET document = ?1 WHERE id = 1",
+                [serde_json::to_string(&next).map_err(describe)?],
+            )
+            .map_err(describe)?;
         *current = next.clone();
         Ok(next)
     }
@@ -320,6 +381,84 @@ impl Store {
     pub fn asset(&self, asset: &Asset) -> Outcome<PathBuf> {
         checked_asset(&self.root, asset)
     }
+}
+
+fn backup_phase_two(root: &Path, database: &Connection) -> Outcome<()> {
+    let backup = root.join("library.phase-2.sqlite3");
+    if !backup.exists() {
+        let stage = tempfile::tempdir_in(root).map_err(describe)?;
+        let file = stage.path().join("library.sqlite3");
+        database
+            .execute(
+                "VACUUM INTO ?1",
+                [file.to_str().ok_or("Invalid backup path.")?],
+            )
+            .map_err(describe)?;
+        File::open(&file)
+            .and_then(|file| file.sync_all())
+            .map_err(describe)?;
+        fs::rename(file, backup).map_err(describe)?;
+        #[cfg(unix)]
+        File::open(root)
+            .and_then(|directory| directory.sync_all())
+            .map_err(describe)?;
+    }
+    Ok(())
+}
+
+fn open_database(root: &Path) -> Outcome<(Connection, Library)> {
+    let mut database = Connection::open(root.join("library.sqlite3")).map_err(describe)?;
+    database
+        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA synchronous = FULL;")
+        .map_err(describe)?;
+    let version: u32 = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(describe)?;
+    if version == 0 {
+        let library: Library = match fs::read(root.join("services.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(describe)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Library::empty(),
+            Err(error) => return Err(describe(error)),
+        };
+        library.validate()?;
+        let transaction = database.transaction().map_err(describe)?;
+        transaction
+            .execute_batch(catalog::SCHEMA)
+            .map_err(describe)?;
+        transaction
+            .execute(
+                "INSERT INTO service_store (id, document) VALUES (1, ?1)",
+                [serde_json::to_string(&library).map_err(describe)?],
+            )
+            .map_err(describe)?;
+        catalog::insert_collection(&transaction, Uuid::new_v4(), "My songs")?;
+        transaction.execute_batch(packs::SCHEMA).map_err(describe)?;
+        transaction
+            .pragma_update(None, "user_version", 2)
+            .map_err(describe)?;
+        transaction.commit().map_err(describe)?;
+    } else if version > 2 {
+        return Err("This library database requires a different version of Pelita.".into());
+    }
+    let document: String = database
+        .query_row(
+            "SELECT document FROM service_store WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(describe)?;
+    let library: Library = serde_json::from_str(&document).map_err(describe)?;
+    library.validate()?;
+    if version == 1 {
+        backup_phase_two(root, &database)?;
+        let transaction = database.transaction().map_err(describe)?;
+        transaction.execute_batch(packs::SCHEMA).map_err(describe)?;
+        transaction
+            .pragma_update(None, "user_version", 2)
+            .map_err(describe)?;
+        transaction.commit().map_err(describe)?;
+    }
+    Ok((database, library))
 }
 
 fn checked_asset(root: &Path, asset: &Asset) -> Outcome<PathBuf> {
@@ -344,17 +483,25 @@ pub fn media_path(root: &Path, group: Uuid, id: Uuid, kind: Kind) -> Outcome<Pat
         .join("media")
         .join(group.to_string())
         .join(filename(id, kind));
-    [Some(media), presentation::asset_path(root, group, id, kind)]
-        .into_iter()
-        .flatten()
-        .find(|path| {
-            path.canonicalize()
-                .is_ok_and(|canonical| canonical == *path && canonical.is_file())
-        })
-        .ok_or_else(|| "Media file unavailable.".into())
+    let pack = root
+        .join("pack-media")
+        .join(group.to_string())
+        .join(filename(id, kind));
+    [
+        Some(media),
+        presentation::asset_path(root, group, id, kind),
+        Some(pack),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| {
+        path.canonicalize()
+            .is_ok_and(|canonical| canonical == *path && canonical.is_file())
+    })
+    .ok_or_else(|| "Media file unavailable.".into())
 }
 
-fn filename(id: Uuid, kind: Kind) -> String {
+pub(crate) fn filename(id: Uuid, kind: Kind) -> String {
     format!("{id}.{}", kind.extension())
 }
 
@@ -371,6 +518,7 @@ pub async fn save_library(
     next: Library,
 ) -> Outcome<Library> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     store.save(next)
 }
 
@@ -380,12 +528,18 @@ pub struct Missing {
     asset: Asset,
 }
 
+#[derive(Serialize)]
+pub struct Preflight {
+    missing: Vec<Missing>,
+    packs: Vec<packs::PackIssue>,
+}
+
 #[tauri::command]
 pub async fn preflight(
     window: WebviewWindow,
     store: State<'_, Store>,
     playlist: Uuid,
-) -> Outcome<Vec<Missing>> {
+) -> Outcome<Preflight> {
     operator(&window)?;
     let playlist = store
         .library
@@ -396,33 +550,38 @@ pub async fn preflight(
         .find(|candidate| candidate.id == playlist)
         .cloned()
         .ok_or("Service no longer exists.")?;
+    let packs = packs::issues(&*store.database.lock().map_err(describe)?, &playlist.items)?;
     let root = store.root.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut damage = HashMap::new();
-        let mut missing = Vec::new();
-        for item in &playlist.items {
-            let damaged = item.presentation().map(|reference| {
-                damage
-                    .entry(reference.id)
-                    .or_insert_with(|| presentation::damaged_slides(&root, reference))
-            });
-            for asset in item.assets() {
-                if damaged
-                    .as_ref()
-                    .is_some_and(|slides| slides.contains(&asset.id))
-                    || checked_asset(&root, asset).is_err()
-                {
-                    missing.push(Missing {
-                        item: item.id,
-                        asset: asset.clone(),
-                    });
-                }
+    let missing =
+        tauri::async_runtime::spawn_blocking(move || preflight_items(&root, &playlist.items))
+            .await
+            .map_err(describe)?;
+    Ok(Preflight { missing, packs })
+}
+
+pub fn preflight_items(root: &Path, items: &[Item]) -> Vec<Missing> {
+    let mut damage = HashMap::new();
+    let mut missing = Vec::new();
+    for item in items {
+        let damaged = item.presentation().map(|reference| {
+            damage
+                .entry(reference.id)
+                .or_insert_with(|| presentation::damaged_slides(root, reference))
+        });
+        for asset in item.assets() {
+            if damaged
+                .as_ref()
+                .is_some_and(|slides| slides.contains(&asset.id))
+                || checked_asset(root, asset).is_err()
+            {
+                missing.push(Missing {
+                    item: item.id,
+                    asset: asset.clone(),
+                });
             }
         }
-        missing
-    })
-    .await
-    .map_err(describe)
+    }
+    missing
 }
 
 #[derive(Deserialize)]
@@ -452,6 +611,7 @@ pub async fn begin_import(
     sources: Vec<Source>,
 ) -> Outcome<UploadPlan> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     if !(1..=100).contains(&sources.len())
         || sources.iter().any(|source| {
             source.kind == Kind::Webp
@@ -494,6 +654,7 @@ pub async fn write_import(
     request: Request<'_>,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let group = request
         .headers()
         .get("pelita-import")
@@ -573,6 +734,7 @@ pub async fn finish_import(
     commit: bool,
 ) -> Outcome<()> {
     operator(&window)?;
+    let _write = store.allow_write()?;
     let mut pending = store.upload.lock().map_err(describe)?;
     let upload = pending
         .as_ref()
@@ -605,6 +767,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn update_guard_excludes_writes_and_pending_media_imports() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path().to_path_buf()).unwrap();
+        let writing = store.allow_write().unwrap();
+        assert!(store.lock_for_update().is_err());
+        drop(writing);
+
+        *store.upload.lock().unwrap() = Some(Upload {
+            group: Uuid::new_v4(),
+            files: vec![],
+            index: 0,
+            written: 0,
+        });
+        assert!(store.lock_for_update().is_err());
+        *store.upload.lock().unwrap() = None;
+
+        let installing = store.lock_for_update().unwrap();
+        assert!(store.allow_write().is_err());
+        assert!(store.lock_for_update().is_err());
+        drop(installing);
+        assert!(store.allow_write().is_ok());
+    }
+
+    #[test]
     fn saved_service_reopens_and_stale_or_invalid_writes_preserve_it() {
         let path = std::env::temp_dir().join(format!("pelita-store-test-{}", Uuid::new_v4()));
         let store = Store::open(path.clone()).unwrap();
@@ -614,6 +800,7 @@ mod tests {
         let mut draft = initial.clone();
         let id = Uuid::new_v4();
         draft.playlists[0].items.push(Item {
+            song: None,
             id,
             title: "Opening hymn".into(),
             content: Content::Slides {
@@ -645,6 +832,199 @@ mod tests {
     }
 
     #[test]
+    fn legacy_service_migration_retries_and_keeps_its_source_and_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let legacy = root.join("services.json");
+        fs::write(&legacy, "incomplete").unwrap();
+        assert!(Store::open(root.to_owned()).is_err());
+        let playlist = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let media = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let document = serde_json::json!({
+            "schema": 1, "revision": 17, "selected": playlist,
+            "playlists": [
+                { "id": Uuid::new_v4(), "title": "Earlier service", "items": [] },
+                { "id": playlist, "title": "Morning service", "items": [
+                    { "id": first, "title": "Welcome", "content": {
+                        "kind": "slides", "slides": [{ "kind": "text", "text": "Welcome friends" }], "audio": null
+                    }},
+                    { "id": second, "title": "Morning song", "content": { "kind": "audio", "audio": {
+                        "id": media, "group": group, "kind": "mp3", "name": "invented.mp3", "size": 12
+                    }}}
+                ]}
+            ]
+        });
+        let original = serde_json::to_vec_pretty(&document).unwrap();
+        fs::write(&legacy, &original).unwrap();
+        let display = root.join("preferred-display.json");
+        let converter = root.join("presentation-settings.json");
+        fs::write(&display, br#"{"name":"Audience"}"#).unwrap();
+        fs::write(&converter, br#"{"provider":"libreoffice"}"#).unwrap();
+
+        let store = Store::open(root.to_owned()).unwrap();
+        let library = store.library.lock().unwrap().clone();
+        assert_eq!(serde_json::to_value(&library).unwrap(), document);
+        let saved = store.save(library).unwrap();
+        assert_eq!(saved.revision, 18);
+        drop(store);
+
+        let reopened = Store::open(root.to_owned()).unwrap();
+        let saved = reopened.library.lock().unwrap();
+        assert_eq!(saved.revision, 18);
+        assert_eq!(saved.playlists[1].items[0].id, first);
+        assert_eq!(saved.playlists[1].items[1].assets()[0].id, media);
+        assert_eq!(fs::read(legacy).unwrap(), original);
+        assert_eq!(fs::read(&display).unwrap(), br#"{"name":"Audience"}"#);
+        assert_eq!(
+            fs::read(&converter).unwrap(),
+            br#"{"provider":"libreoffice"}"#
+        );
+    }
+
+    #[test]
+    fn phase_two_upgrade_rolls_back_on_failure_and_keeps_catalog_services_and_backup() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let path = root.join("library.sqlite3");
+        let database = Connection::open(&path).unwrap();
+        database.execute_batch(catalog::SCHEMA).unwrap();
+        database.pragma_update(None, "user_version", 1).unwrap();
+        let book = Uuid::new_v4();
+        let song = Uuid::new_v4();
+        let variant = Uuid::new_v4();
+        let asset = Asset {
+            group: Uuid::new_v4(),
+            id: Uuid::new_v4(),
+            size: 12,
+            kind: Kind::Mp3,
+            name: "Invented accompaniment".into(),
+        };
+        let directory = root.join("media").join(asset.group.to_string());
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join(filename(asset.id, asset.kind)),
+            b"ID3\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        )
+        .unwrap();
+        let content = Content::Slides {
+            slides: vec![Slide::Text {
+                text: "An invented refrain".into(),
+            }],
+            audio: Some(asset.clone()),
+            presentation: None,
+        };
+        catalog::insert_collection(&database, book, "Manual book").unwrap();
+        database
+            .execute(
+                "INSERT INTO songs VALUES (1, ?1, ?2, 'Manual choir', '009', '009', NULL)",
+                rusqlite::params![song.to_string(), book.to_string()],
+            )
+            .unwrap();
+        database
+            .execute(
+                "INSERT INTO variants VALUES (?1, ?2, 'Refrain', ?3)",
+                rusqlite::params![
+                    variant.to_string(),
+                    song.to_string(),
+                    serde_json::to_string(&content).unwrap()
+                ],
+            )
+            .unwrap();
+        database
+            .execute(
+                "UPDATE songs SET preferred = ?1 WHERE rowid = 1",
+                [variant.to_string()],
+            )
+            .unwrap();
+        catalog::insert_search(&database, 1, "Manual choir", "009", "An invented refrain").unwrap();
+        let id = Uuid::new_v4();
+        let mut library = Library::empty();
+        library.revision = 14;
+        library.playlists[0].items.push(Item {
+            id,
+            title: "Existing welcome song".into(),
+            content,
+            song: Some(catalog::SongLink {
+                song,
+                variant,
+                pack: None,
+            }),
+        });
+        let document = serde_json::to_string(&library).unwrap();
+        database
+            .execute("INSERT INTO service_store VALUES (1, ?1)", [&document])
+            .unwrap();
+        database
+            .execute("CREATE TABLE pack_digests (conflict)", [])
+            .unwrap();
+        let settings = root.join("presentation-settings.json");
+        fs::write(&settings, br#"{"provider":"libreoffice"}"#).unwrap();
+        drop(database);
+
+        assert!(Store::open(root.to_owned()).is_err());
+        let database = Connection::open(&path).unwrap();
+        assert_eq!(
+            database
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            database
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'song_packs'",
+                    [],
+                    |row| row.get::<_, u32>(0)
+                )
+                .unwrap(),
+            0
+        );
+        database.execute("DROP TABLE pack_digests", []).unwrap();
+        drop(database);
+        fs::remove_file(root.join("library.phase-2.sqlite3")).unwrap();
+        let store = Store::open(root.to_owned()).unwrap();
+        let backup = Connection::open(root.join("library.phase-2.sqlite3")).unwrap();
+        assert_eq!(
+            backup
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            backup
+                .query_row("SELECT document FROM service_store", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            document
+        );
+        assert_eq!(
+            serde_json::to_string(&*store.library.lock().unwrap()).unwrap(),
+            document
+        );
+        let database = store.database.lock().unwrap();
+        assert_eq!(
+            database
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            2
+        );
+        let results = catalog::search(&database, Some(book), "invented").unwrap();
+        assert_eq!(results.len(), 1);
+        let detail =
+            serde_json::to_value(catalog::detail(&database, &song.to_string()).unwrap()).unwrap();
+        assert_eq!(detail["preferred"], variant.to_string());
+        assert_eq!(detail["variants"][0]["name"], "Refrain");
+        assert!(store.asset(&asset).is_ok());
+        assert_eq!(
+            fs::read(settings).unwrap(),
+            br#"{"provider":"libreoffice"}"#
+        );
+    }
+
+    #[test]
     fn a_missing_asset_blocks_new_references_and_remains_repairable() {
         let path = std::env::temp_dir().join(format!("pelita-assets-test-{}", Uuid::new_v4()));
         let store = Store::open(path.clone()).unwrap();
@@ -657,6 +1037,7 @@ mod tests {
             size: 12,
         };
         draft.playlists[0].items.push(Item {
+            song: None,
             id: Uuid::new_v4(),
             title: "Special music".into(),
             content: Content::Audio {

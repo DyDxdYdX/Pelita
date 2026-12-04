@@ -1,9 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive;
+mod catalog;
 mod media;
+mod packs;
 mod presentation;
 mod projection;
 mod store;
+mod updater;
 
 use std::sync::Mutex;
 use tauri::{Manager, WebviewWindow};
@@ -24,8 +28,11 @@ fn operator(window: &WebviewWindow) -> Outcome<()> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Mutex::new(projection::Session::default()))
         .manage(presentation::Jobs::default())
+        .manage(packs::Import::default())
+        .manage(updater::Updates::default())
         .setup(|app| {
             let profile = app.path().app_data_dir()?;
             let profile = if cfg!(debug_assertions) {
@@ -40,12 +47,30 @@ fn main() {
         })
         .register_asynchronous_uri_scheme_protocol("pelita", media::serve)
         .invoke_handler(tauri::generate_handler![
+            packs::installed_packs,
+            packs::review_pack,
+            packs::finish_pack,
+            packs::pack_impact,
+            packs::change_pack,
+            catalog::song_collections,
+            catalog::create_song_collection,
+            catalog::search_songs,
+            catalog::song_detail,
+            catalog::save_song,
+            catalog::save_song_variant,
+            catalog::prefer_song_variant,
+            catalog::check_song_variant,
             store::library,
             store::save_library,
             store::preflight,
             store::begin_import,
             store::write_import,
             store::finish_import,
+            updater::update_info,
+            updater::check_update,
+            updater::download_update,
+            updater::install_update,
+            updater::open_update_release,
             presentation::pick_presentations,
             presentation::presentation_drops,
             presentation::cancel_presentation,
@@ -72,7 +97,15 @@ fn main() {
             }
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<store::Store>().installing_update() {
+                    api.prevent_close();
+                }
+            }
+            if matches!(event, tauri::WindowEvent::Destroyed) {
                 let app = window.app_handle().clone();
                 if app.state::<presentation::Jobs>().cancel_active() {
                     tauri::async_runtime::spawn_blocking(move || {
@@ -85,6 +118,15 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("start Pelita");
+        .build(tauri::generate_context!())
+        .expect("start Pelita")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+                if code != Some(tauri::RESTART_EXIT_CODE)
+                    && app.state::<store::Store>().installing_update()
+                {
+                    api.prevent_exit();
+                }
+            }
+        });
 }

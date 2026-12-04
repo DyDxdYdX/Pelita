@@ -14,9 +14,9 @@
 3. Use **Black** to conceal output temporarily. **Restore** reveals the existing frame. **Clear** removes the frame and stops the current transport. Prepare and Take the next item when ready.
 4. If the projector disconnects, verify the replacement target and reopen the output in black before taking a prepared item. Pause or resume accompaniment explicitly. If a media item fails, choose a prepared fallback or skip it.
 
-## Find and choose a song · Phase 2
+## Find and choose a song
 
-Select a songbook or search across collections. Type a title, number, or lyric fragment. Check the book name and song number, then choose the preferred available variant, such as lyric slides with accompaniment. Preview before queuing or taking it. For missing files, relink or choose a different variant.
+Select a songbook or search across collections. Type a title, number, or lyric fragment. Check the book name and song number, then choose the preferred available variant, such as lyric slides with accompaniment. Preview it privately and add it to the service. A service item keeps the selected variant and prepared media. Use **Song variants** to change or refresh that item, then Take it from the playlist. When files are missing, relink or choose a different variant.
 
 ## Manage a songbook · Phases 3 and 4
 
