@@ -394,7 +394,10 @@ fn backup_phase_two(root: &Path, database: &Connection) -> Outcome<()> {
                 [file.to_str().ok_or("Invalid backup path.")?],
             )
             .map_err(describe)?;
-        File::open(&file)
+        // Flushing a file on Windows requires write access.
+        File::options()
+            .write(true)
+            .open(&file)
             .and_then(|file| file.sync_all())
             .map_err(describe)?;
         fs::rename(file, backup).map_err(describe)?;
@@ -964,7 +967,13 @@ mod tests {
         fs::write(&settings, br#"{"provider":"libreoffice"}"#).unwrap();
         drop(database);
 
-        assert!(Store::open(root.to_owned()).is_err());
+        let error = Store::open(root.to_owned())
+            .err()
+            .expect("the conflicting table should block the upgrade");
+        assert!(
+            error.contains("table pack_digests already exists"),
+            "{error}"
+        );
         let database = Connection::open(&path).unwrap();
         assert_eq!(
             database
