@@ -21,7 +21,7 @@ Validate a bounded ZIP in Rust before introducing any catalog references. Only a
 ## Assemble a private local pack from legacy decks and MP3s
 
 1. Extract the selected files from `LPMI.zip` into a private folder outside the repository. Use only material you are permitted to project. Open trusted legacy `.ppt` files in PowerPoint or LibreOffice Impress and save each as `.pptx` locally.
-2. In a scratch Pelita profile, create a service called **Pack preparation**. Use **Import PowerPoint** to convert the chosen PPTX files together. Open each item, verify slide order, and give it a unique title. Use **Attach MP3** on each deck that has accompaniment. If names are ambiguous, compare the printed number, the title on the actual slides, and the recording. Test the MP3 in Pelita and confirm the pairing before continuing. Leave a deck without accompaniment when the pairing is uncertain.
+2. In a scratch Pelita profile, create a service called **Pack preparation**. Use **Import files** to convert the chosen PPTX files together. Open each item, verify slide order, and give it a unique title. Use **Attach MP3** on each deck that has accompaniment. If names are ambiguous, compare the printed number, the title on the actual slides, and the recording. Test the MP3 in Pelita and confirm the pairing before continuing. Leave a deck without accompaniment when the pairing is uncertain.
 3. With the scratch app closed, create a local UTF-8 `draft.json` with one entry per chosen song. For each deck variant, set `item` to the exact reviewed service item title. Keep the publisher's license or the applicable local terms in a separate UTF-8 `license.txt`. This invented two-song draft shows one prepared deck and one text-only song.
 
 ```json

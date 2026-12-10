@@ -1,4 +1,4 @@
-export interface Selection { id: string; name: string }
+export interface Selection { id: string; name: string; size?: number }
 
 export async function processPresentationBatch(
   sources: Selection[],

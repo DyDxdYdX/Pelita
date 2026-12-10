@@ -12,7 +12,7 @@ Pelita uses managed local copies, so prepared services work offline. Keep the or
 
 ## Import a PowerPoint presentation
 
-1. In **Playlist**, choose **Import PowerPoint** and select one or more `.pptx` files. You can also drop PPTX files onto the operator workspace.
+1. In **Playlist**, choose **Import files** and select one or more `.pptx` files. The same picker accepts other supported media, which Pelita adds before converting the selected PowerPoint files. You can also drop PPTX files onto the operator workspace.
 2. Watch the status bar. **Cancel import** stops the remaining work and keeps presentations already added. If a file fails, open **PowerPoint import results** for its message and **Retry failed files** after making the correction.
 3. Select the new **PPTX** item and inspect its **Slides** thumbnails and conversion warnings. Select a thumbnail to start there, then press **Take**. On the live item, click a thumbnail or use the live arrows to move immediately.
 4. For a separate instrumental track, start an MP3 from **Audio playlist**. It continues during slide navigation and visual-only Takes. Use **Attach MP3** if you want that file to start when the presentation is taken.

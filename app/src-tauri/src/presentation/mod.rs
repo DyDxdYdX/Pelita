@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     fs,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -20,7 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 pub use storage::{asset_path, damaged_slides, Reference};
-use tauri::{ipc::Channel, State, WebviewWindow};
+use tauri::{
+    ipc::{Channel, Response},
+    State, WebviewWindow,
+};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -282,7 +286,11 @@ pub struct Settings {
 pub struct Selection {
     id: Uuid,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
 }
+
+const MEDIA_EXTENSIONS: &[&str] = &["pdf", "png", "jpg", "jpeg", "mp3", "mp4"];
 
 #[derive(Default)]
 struct Sources {
@@ -293,7 +301,7 @@ struct Sources {
 impl Sources {
     fn remember(&mut self, paths: Vec<PathBuf>) -> Outcome<Vec<Selection>> {
         if paths.len() > 100 {
-            return Err("Select up to 100 PowerPoint files at a time.".into());
+            return Err("Select up to 100 files at a time.".into());
         }
         let mut selections = Vec::with_capacity(paths.len());
         for path in paths {
@@ -303,9 +311,17 @@ impl Sources {
             else {
                 continue;
             };
+            let size = if is_import_media(&path) {
+                fs::metadata(&path)
+                    .ok()
+                    .filter(|info| info.is_file())
+                    .map(|info| info.len())
+            } else {
+                None
+            };
             let id = Uuid::new_v4();
             self.paths.push_back((id, path));
-            selections.push(Selection { id, name });
+            selections.push(Selection { id, name, size });
         }
         self.paths.drain(..self.paths.len().saturating_sub(300));
         Ok(selections)
@@ -329,6 +345,17 @@ impl Drop for Job<'_> {
 }
 
 impl Jobs {
+    fn source(&self, id: Uuid) -> Outcome<PathBuf> {
+        self.sources
+            .lock()
+            .map_err(describe)?
+            .paths
+            .iter()
+            .find(|(candidate, _)| *candidate == id)
+            .map(|(_, path)| path.clone())
+            .ok_or_else(|| "Select the file again.".into())
+    }
+
     fn start(&self, id: Uuid) -> Result<(Job<'_>, Arc<AtomicBool>)> {
         let mut running = self.running.lock().map_err(Error::storage)?;
         if running.is_some() {
@@ -372,20 +399,36 @@ fn is_pptx(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"))
 }
 
+fn is_import_media(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        MEDIA_EXTENSIONS
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported))
+    })
+}
+
 #[tauri::command]
-pub async fn pick_presentations(
+pub async fn pick_import_files(
     window: WebviewWindow,
     jobs: State<'_, Jobs>,
-    multiple: Option<bool>,
+    presentations_only: Option<bool>,
 ) -> Outcome<Vec<Selection>> {
     operator(&window)?;
-    let dialog = rfd::AsyncFileDialog::new()
-        .set_parent(&window)
-        .add_filter("PowerPoint presentations", &["pptx"]);
-    let files = if multiple.unwrap_or(true) {
-        dialog.pick_files().await.unwrap_or_default()
+    let dialog = rfd::AsyncFileDialog::new().set_parent(&window);
+    let files = if presentations_only.unwrap_or(false) {
+        dialog
+            .add_filter("PowerPoint presentations", &["pptx"])
+            .pick_file()
+            .await
+            .into_iter()
+            .collect()
     } else {
-        dialog.pick_file().await.into_iter().collect()
+        let extensions = [&["pptx"], MEDIA_EXTENSIONS].concat();
+        dialog
+            .add_filter("Supported files", &extensions)
+            .pick_files()
+            .await
+            .unwrap_or_default()
     };
     jobs.sources.lock().map_err(describe)?.remember(
         files
@@ -393,6 +436,36 @@ pub async fn pick_presentations(
             .map(|file| file.path().to_owned())
             .collect(),
     )
+}
+
+#[tauri::command]
+pub async fn read_import_chunk(
+    window: WebviewWindow,
+    jobs: State<'_, Jobs>,
+    id: Uuid,
+    offset: u64,
+) -> Outcome<Response> {
+    operator(&window)?;
+    let path = jobs.source(id)?;
+    if !is_import_media(&path) {
+        return Err("Select a supported media file.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let metadata = fs::metadata(&path).map_err(describe)?;
+        if !metadata.is_file()
+            || metadata.len() > crate::store::MAX_FILE
+            || offset >= metadata.len()
+        {
+            return Err("The selected media file is unavailable or exceeds 256 MiB.".into());
+        }
+        let mut file = fs::File::open(path).map_err(describe)?;
+        file.seek(SeekFrom::Start(offset)).map_err(describe)?;
+        let mut bytes = vec![0; (metadata.len() - offset).min(1024 * 1024) as usize];
+        file.read_exact(&mut bytes).map_err(describe)?;
+        Ok(Response::new(bytes))
+    })
+    .await
+    .map_err(describe)?
 }
 
 #[tauri::command]
@@ -541,13 +614,7 @@ pub async fn import_presentation(
     let (_job, cancelled) = jobs.start(job)?;
     let (path, name, expected_hash, provider) = match request {
         PresentationRequest::Source { id } => {
-            let sources = jobs.sources.lock().map_err(Error::storage)?;
-            let path = sources
-                .paths
-                .iter()
-                .find(|(candidate, _)| *candidate == id)
-                .map(|(_, path)| path.clone())
-                .ok_or_else(|| Error::access("Select the file again."))?;
+            let path = jobs.source(id).map_err(Error::access)?;
             let name = path
                 .file_name()
                 .ok_or_else(|| Error::access("Missing filename."))?

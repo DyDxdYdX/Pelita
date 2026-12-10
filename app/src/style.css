@@ -310,8 +310,6 @@ kbd {
   .slide-navigator .panel-heading { min-height: 32px; padding-block: 4px; }
 }
 
-.service-imports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.service-imports button:last-child { grid-column: 1 / -1; }
 .presentation-details { padding: 8px 12px; overflow-wrap: anywhere; font-size: 13px; }
 .presentation-details summary { cursor: pointer; }
 .presentation-details p { margin-block: 5px; }

@@ -1,4 +1,5 @@
 import { invoke, type Asset, type Kind } from './model';
+import type { Selection } from './presentation-batch';
 
 const maxFile = 256 * 1024 * 1024;
 const maxImage = 24 * 1024 * 1024;
@@ -49,13 +50,28 @@ async function rasterize(file: File, progress: Progress, signal: AbortSignal): P
   return rasterizePdf(file, progress, signal);
 }
 
+async function readSelectedFile(source: Selection, signal: AbortSignal) {
+  const { id, name, size } = source;
+  if (size === undefined) throw new Error(`Could not read ${name}. Choose a supported file.`);
+  if (size > maxFile) throw new Error(`${name} exceeds the 256 MiB file limit.`);
+  const parts: ArrayBuffer[] = [];
+  for (let offset = 0; offset < size; offset += chunkSize) {
+    signal.throwIfAborted();
+    const chunk = await invoke<ArrayBuffer | number[]>('read_import_chunk', { id, offset });
+    const bytes = Array.isArray(chunk) ? Uint8Array.from(chunk).buffer : chunk;
+    if (bytes.byteLength !== Math.min(chunkSize, size - offset)) throw new Error(`${name} changed during import.`);
+    parts.push(bytes);
+  }
+  return new File(parts, name);
+}
+
 async function inspect(file: File, progress: Progress, signal: AbortSignal, only?: Kind): Promise<Source[]> {
   const suffix = file.name.split('.').pop()?.toLowerCase();
   if (file.size > maxFile) throw new Error(`${file.name} exceeds the 256 MiB file limit.`);
   if (suffix === 'pdf' && !only) return rasterize(file, progress, signal);
   const kind = suffix === 'jpg' ? 'jpeg' : suffix;
   if (kind !== 'png' && kind !== 'jpeg' && kind !== 'mp3' && kind !== 'mp4') {
-    throw new Error('Choose PNG, JPEG, PDF, MP3 or MP4 files. Use Import PowerPoint for .pptx files.');
+    throw new Error(only ? `Choose a ${only.toUpperCase()} file.` : 'Choose PNG, JPEG, PDF, MP3 or MP4 files.');
   }
   if (only && only !== kind && !(only === 'jpeg' && kind === 'png') && !(only === 'png' && kind === 'jpeg')) {
     throw new Error(`Choose a replacement of the same media type as ${only.toUpperCase()}.`);
@@ -69,7 +85,7 @@ async function inspect(file: File, progress: Progress, signal: AbortSignal, only
       bitmap.close();
     }
   } else {
-    const url = URL.createObjectURL(file);
+    const url = URL.createObjectURL(file.type ? file : file.slice(0, file.size, kind === 'mp3' ? 'audio/mpeg' : 'video/mp4'));
     try {
       await decodeMedia(kind, url, signal);
     } finally {
@@ -79,14 +95,15 @@ async function inspect(file: File, progress: Progress, signal: AbortSignal, only
   return [{ file, kind, name: file.name }];
 }
 
-export async function importFiles(files: File[], progress: Progress, signal: AbortSignal, only?: Kind) {
-  if (!files.length || files.length > 100 || files.reduce((total, file) => total + file.size, 0) > maxImport) {
+export async function importFiles(files: (File | Selection)[], progress: Progress, signal: AbortSignal, only?: Kind) {
+  if (!files.length || files.length > 100 || files.reduce((total, file) => total + (file.size ?? 0), 0) > maxImport) {
     throw new Error('Select up to 100 files totaling 512 MiB or less.');
   }
   const sources: Source[] = [];
-  for (const file of files) {
+  for (const source of files) {
     signal.throwIfAborted();
-    progress(`Checking ${file.name}…`);
+    progress(`Checking ${source.name}…`);
+    const file = source instanceof File ? source : await readSelectedFile(source, signal);
     sources.push(...await inspect(file, progress, signal, only));
     if (sources.length > 100 || sources.reduce((sum, source) => sum + source.file.size, 0) > maxImport) {
       throw new Error('An import can contain up to 100 prepared files totaling 512 MiB.');

@@ -11,7 +11,7 @@ use std::{
 use tauri::{ipc::Request, State, WebviewWindow};
 use uuid::Uuid;
 
-const MAX_FILE: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 256 * 1024 * 1024;
 const MAX_IMPORT: u64 = 512 * 1024 * 1024;
 const MAX_CHUNK: usize = 1024 * 1024;
 

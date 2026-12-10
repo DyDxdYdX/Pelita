@@ -221,7 +221,7 @@ export function SongLibrary({ target, replacing, audioFree, close, managePacks, 
 
   function powerpoint() {
     void run('Preparing PowerPoint…', async signal => {
-      const source = draft ? (await invoke<Selection[]>('pick_presentations', { multiple: false }))[0] : undefined;
+      const source = draft ? (await invoke<Selection[]>('pick_import_files', { presentationsOnly: true }))[0] : undefined;
       if (draft && !source) return;
       const prepared = await preparePresentation(
         source ? { kind: 'source', id: source.id } : { kind: 'regenerate_variant', link: link! },

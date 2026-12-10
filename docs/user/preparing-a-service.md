@@ -6,7 +6,7 @@ Prepare and rehearse the playlist before Sabbath worship so the operator can foc
 
 1. In **Playlist**, use **New service** to make a service, or **Duplicate service** to reuse last week's order. Select saved services from the menu above the playlist.
 2. Select **Text slides** for lyrics, Scripture, or announcements. Give the item a clear title. Put `---` on a line by itself to start each new slide.
-3. Use **Import files** to add local images, PDF pages, MP3 tracks, or MP4 videos. Use **Import PowerPoint** for PPTX files. Each deck becomes its own slide item.
+3. Use **Import files** to add PowerPoint presentations, local images, PDF pages, MP3 tracks, or MP4 videos. Each PPTX becomes its own slide item.
 4. Select an item and use **Move item up** or **Move item down** to match the order of worship. Use **Edit item** to change its title or text. Pelita saves service changes locally.
 
 For example, place an opening hymn, Scripture reading, announcements, a sermon PDF, and closing hymn in order. Keep a separate text slide ready for a last-minute announcement.

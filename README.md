@@ -34,7 +34,7 @@ For installation, first-use steps, and how to update Pelita, see the [Getting St
 
 1. Install and open Pelita.
 2. Select **New service** and name your worship service, or use the existing service.
-3. Add **Text slides**, **Import PowerPoint**, and **Import files**, then put the playlist in service order.
+3. Use **Text slides** and **Import files** to add items, including PowerPoint presentations, then put the playlist in service order.
 4. Connect your projectors, select the audience displays under **Projector**, and choose **Confirm output**. For a shared screen, use **Single / mirrored**.
 5. Select an item, check the private **Preview**, then press **Take** when you are ready to show it.
 

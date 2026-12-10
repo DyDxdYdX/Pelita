@@ -28,7 +28,7 @@ const sameDisplay = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 
 type Editor = { id: string | null; title: string; text: string; textDeck: boolean };
 type PlaylistEditor = { mode: 'new' | 'rename' | 'duplicate'; title: string };
-type FileIntent = { type: 'add' } | { type: 'audio' } | { type: 'attach'; item: string } | { type: 'relink'; target: Missing };
+type FileIntent = { type: 'audio' } | { type: 'attach'; item: string } | { type: 'relink'; target: Missing };
 
 function importedItems(assets: Asset[]): Item[] {
   const deck = assets.filter(asset => asset.kind === 'png' || asset.kind === 'jpeg');
@@ -79,7 +79,7 @@ function App() {
   const receiveDrop = useRef<(sources: Selection[]) => void>(() => {});
   const fileInput = useRef<HTMLInputElement>(null);
   const issuesPanel = useRef<HTMLElement>(null);
-  const fileIntent = useRef<FileIntent>({ type: 'add' });
+  const fileIntent = useRef<FileIntent>({ type: 'audio' });
   const takeShortcut = useRef<(intent: SharedIntent) => void>(() => {});
   const playlist = library?.playlists.find(candidate => candidate.id === library.selected);
   const item = playlist?.items.find(candidate => candidate.id === selected);
@@ -108,7 +108,7 @@ function App() {
   }
 
   async function run(label: string, task: () => Promise<unknown>) {
-    if (operation.current) return;
+    if (operation.current || presentationAbort.current) return;
     operation.current = true;
     clearFeedback();
     setBusy(label);
@@ -192,10 +192,8 @@ function App() {
     if (operation.current || presentationAbort.current) return;
     const input = fileInput.current!;
     fileIntent.current = intent;
-    input.accept = intent.type === 'attach' || intent.type === 'audio' ? '.mp3'
-      : intent.type === 'relink' ? acceptKind(intent.target.asset.kind)
-      : '.pdf,.png,.jpg,.jpeg,.mp3,.mp4';
-    input.multiple = intent.type === 'add' || intent.type === 'audio';
+    input.accept = intent.type === 'relink' ? acceptKind(intent.target.asset.kind) : '.mp3';
+    input.multiple = intent.type === 'audio';
     input.value = '';
     input.click();
   }
@@ -210,12 +208,12 @@ function App() {
       const abort = new AbortController();
       stopImport.current = abort;
       try {
-        const only = intent.type === 'attach' || intent.type === 'audio' ? 'mp3' : intent.type === 'relink' ? intent.target.asset.kind : undefined;
+        const only = intent.type === 'relink' ? intent.target.asset.kind : 'mp3';
         const assets = await importFiles(files, setBusy, abort.signal, only);
-        if (intent.type === 'add' || intent.type === 'audio') {
+        if (intent.type === 'audio') {
           const additions = importedItems(assets);
-          await save(withItems([...playlist.items, ...additions]), intent.type === 'add' ? additions[0].id : undefined);
-          if (intent.type === 'audio') setSelectedTrack(additions[0].id);
+          await save(withItems([...playlist.items, ...additions]));
+          setSelectedTrack(additions[0].id);
           setNotice(`Added ${additions.length} ${additions.length === 1 ? 'item' : 'items'}.`);
         } else if (chosenItem && intent.type === 'attach' && chosenItem.content.kind === 'slides') {
           await updateItem({ ...chosenItem, content: { ...chosenItem.content, audio: assets[0] } });
@@ -231,16 +229,16 @@ function App() {
     });
   }
 
-  async function withPresentationJob(task: (signal: AbortSignal) => Promise<void>) {
+  async function withImportJob(message: string, task: (signal: AbortSignal) => Promise<void>) {
     if (operation.current || presentationAbort.current) return;
     clearFeedback();
     const abort = new AbortController();
     presentationAbort.current = abort;
-    setPresentationProgress({ message: 'Preparing PowerPoint…', completed: null, total: null });
+    setPresentationProgress({ message, completed: null, total: null });
     try {
       await task(abort.signal);
     } catch (error) {
-      if (abort.signal.aborted) setNotice('PowerPoint import cancelled.');
+      if (abort.signal.aborted) setNotice('Import cancelled.');
       else setProblem(describe(error));
     } finally {
       presentationAbort.current = null;
@@ -248,13 +246,32 @@ function App() {
     }
   }
 
-  function importPresentations(sources: Selection[]) {
+  function importSelections(sources: Selection[]) {
     if (!library || !playlist || !sources.length) return;
-    void withPresentationJob(async signal => {
-      setFailedPresentations([]);
+    const presentations: Selection[] = [];
+    const media: Selection[] = [];
+    for (const source of sources) {
+      (/\.pptx$/i.test(source.name) ? presentations : media).push(source);
+    }
+    void withImportJob(media.length ? 'Preparing files…' : 'Preparing PowerPoint…', async signal => {
+      if (presentations.length) setFailedPresentations([]);
       let draft = library;
       let entries = playlist.items;
-      const { added, reused, fallbacks, failures } = await processPresentationBatch(sources, signal, async source => {
+      let mediaAdded = 0;
+      let mediaError = '';
+      if (media.length) {
+        try {
+          const assets = await importFiles(media, message => setPresentationProgress({ message, completed: null, total: null }), signal);
+          const additions = importedItems(assets);
+          const items = [...entries, ...additions];
+          draft = await save(withItems(items), additions[0].id);
+          entries = items;
+          mediaAdded = additions.length;
+        } catch (error) {
+          if (!signal.aborted) mediaError = describe(error);
+        }
+      }
+      const { added, reused, fallbacks, failures } = await processPresentationBatch(presentations, signal, async source => {
         const update = (progress: Progress) => setPresentationProgress({
           ...progress, message: `${source.name} · ${progress.message}`,
         });
@@ -269,16 +286,18 @@ function App() {
         entries = items;
         return prepared;
       });
-      setFailedPresentations(failures);
+      if (presentations.length) setFailedPresentations(failures);
       const summary = [
-        signal.aborted ? 'PowerPoint import cancelled.' : '',
+        signal.aborted ? 'Import cancelled.' : '',
+        mediaAdded ? `Added ${mediaAdded} ${mediaAdded === 1 ? 'item' : 'items'}.` : '',
         added ? `Added ${added} PowerPoint ${added === 1 ? 'presentation' : 'presentations'}.` : '',
         reused ? `${reused} reused saved slides.` : '',
         fallbacks ? `LibreOffice was used for ${fallbacks} after PowerPoint conversion failed.` : '',
       ].filter(Boolean).join(' ');
-      if (failures.length) {
-        const count = `${failures.length} PowerPoint ${failures.length === 1 ? 'file failed' : 'files failed'}.`;
-        setProblem([summary, count, 'Open PowerPoint import results for details.'].filter(Boolean).join(' '));
+      if (mediaError || failures.length) {
+        const presentationError = failures.length
+          ? `${failures.length} PowerPoint ${failures.length === 1 ? 'file failed' : 'files failed'}. Open PowerPoint import results for details.` : '';
+        setProblem([summary, mediaError, presentationError].filter(Boolean).join(' '));
       } else {
         setNotice(summary);
       }
@@ -286,16 +305,22 @@ function App() {
   }
 
   receiveDrop.current = sources => {
-    if (!hasModal && !busy) importPresentations(sources);
+    if (!hasModal && !busy) importSelections(sources);
   };
 
-  async function pickPresentations() {
+  async function pickImportFiles() {
     if (operation.current || presentationAbort.current) return;
+    let sources: Selection[];
+    operation.current = true;
     try {
-      importPresentations(await invoke<Selection[]>('pick_presentations'));
+      sources = await invoke<Selection[]>('pick_import_files');
     } catch (error) {
       setProblem(describe(error));
+      return;
+    } finally {
+      operation.current = false;
     }
+    importSelections(sources);
   }
 
   function regeneratePresentation(provider: Provider | null) {
@@ -303,7 +328,7 @@ function App() {
     setRegenerateTarget(null);
     if (target?.content.kind !== 'slides' || !playlist) return;
     const content = target.content;
-    void withPresentationJob(async signal => {
+    void withImportJob('Preparing PowerPoint…', async signal => {
       const prepared = await preparePresentation({ kind: 'regenerate', item: target.id, provider }, setPresentationProgress, signal);
       await save(withItems(playlist.items.map(entry => entry.id === target.id
         ? { ...entry, content: { ...content, presentation: prepared.presentation, slides: prepared.slides } }
@@ -555,10 +580,9 @@ function App() {
               </li>)}
             </ol>
             {!playlist?.items.length && <div className="queue-empty"><Icon name="layers" size={29} /><p>{library ? 'Your playlist is empty' : 'Opening service library…'}</p></div>}
-            <div className="queue-actions service-imports">
+            <div className="queue-actions">
               <button disabled={!playlist || !!busy} onClick={() => { clearFeedback(); setEditor({ id: null, title: '', text: '', textDeck: true }); }}><Icon name="plus" />Text slides</button>
-              <button disabled={!playlist || !!busy} onClick={() => openFiles({ type: 'add' })}><Icon name="file" />Import files</button>
-              <button disabled={!playlist || !!busy} onClick={() => void pickPresentations()}><Icon name="file" />Import PowerPoint</button>
+              <button disabled={!playlist || !!busy} onClick={() => void pickImportFiles()}><Icon name="file" />Import files</button>
             </div>
             <div className="item-actions">
               <IconButton icon="up" label="Move item up" disabled={!!busy || selectedIndex < 1} onClick={() => move(-1)} />
@@ -681,7 +705,7 @@ function App() {
               <summary>PowerPoint import results</summary>
               <ul>{failedPresentations.map(({ source, message }) =>
                 <li key={source.id}><strong>{source.name}</strong><p>{message}</p></li>)}</ul>
-              <button disabled={!!busy} onClick={() => importPresentations(failedPresentations.map(({ source }) => source))}>Retry failed files</button>
+              <button disabled={!!busy} onClick={() => importSelections(failedPresentations.map(({ source }) => source))}>Retry failed files</button>
             </details>}
 
             {!!issueCount && <section ref={issuesPanel} className="panel issues" aria-label="Preflight issues">

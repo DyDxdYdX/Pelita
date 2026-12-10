@@ -10,7 +10,7 @@ No. The current app lets you create text slides and import your own permitted fi
 
 ## Can I open a PowerPoint file directly?
 
-Yes. Select **Import PowerPoint** to prepare static slides from a `.pptx` file. Open **Presentation conversion settings** to check for PowerPoint on Windows or LibreOffice. See [Media support](media-support.md#import-a-powerpoint-presentation).
+Yes. Select a `.pptx` file through **Import files** to prepare static slides. Open **Presentation conversion settings** to check for PowerPoint on Windows or LibreOffice. See [Media support](media-support.md#import-a-powerpoint-presentation).
 
 ## Can I play music while moving through lyrics?
 
